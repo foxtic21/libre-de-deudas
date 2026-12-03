@@ -1,6 +1,6 @@
 // Libre · matá la deuda como en un juego, emprendé y desbloqueá tus viajes.
-import * as Store from './store.js?v=2.15.0';
-import * as Merge from './merge.js?v=2.15.0';
+import * as Store from './store.js?v=3.0.0';
+import * as Merge from './merge.js?v=3.0.0';
 
 /* =========================================================================
    Utilidades
@@ -253,7 +253,7 @@ function fold(state, ops) {
   const s = normalize(ops.reduce((st, x) => Merge.apply(st, JSON.parse(x.j)), normalize(state && copy(state))));
   snapDebt(s); return s;
 }
-function setSync(s) { const d = $('#syncDot'); if (d) d.className = 'sync ' + s; }
+function setSync(s) { $$('.syncdot').forEach(d => { d.className = 'sync syncdot ' + s; }); }
 // Guarda: en la nube sube solo lo que cambió. abs: los saldos escritos a mano se reemplazan en lugar de sumarse. all: reemplaza todo.
 function commit({ add = [], del = [], abs = false, all = false } = {}) {
   snapDebt();
@@ -756,8 +756,8 @@ const big = (n, cls = '') => `<div class="bignum num ${cls}">${n}</div>`;
 const field = (label, input) => `<label class="cell fieldc"><span>${label}</span>${input}</label>`;
 const money = (id, val = '', ph = '0') => `<input id="${id}" data-money inputmode="numeric" placeholder="${ph}" value="${val ? fmt(val) : ''}" autocomplete="off">`;
 const segBtns = (act, k, opts, cur) => opts.map(([v, l]) => `<button class="${v === cur ? 'on' : ''}" data-act="${act}" data-k="${k}" data-v="${v}">${l}</button>`).join('');
-const tile = ({ k, icon, color, value, unit = 'Gs', foot = '', act = '', id = '', vcolor = '' }) =>
-  `<${act ? 'button' : 'div'} class="tile"${act ? ` data-act="${act}" data-id="${id}"` : ''}><div class="k" style="color:var(--${color})">${sym(icon)}<span>${k}</span></div>
+const tile = ({ k, icon, color, value, unit = 'Gs', foot = '', act = '', id = '', vcolor = '', extra = '' }) =>
+  `<${act ? 'button' : 'div'} class="tile"${act ? ` data-act="${act}" data-id="${id}"${extra}` : ''}><div class="k"><span>${k}</span><i class="tic" style="--c:var(--${color})">${sym(icon)}</i></div>
    <div class="n"${vcolor ? ` style="color:${vcolor}"` : ''}>${vu(value, unit)}</div>${foot ? `<div class="f">${foot}</div>` : ''}</${act ? 'button' : 'div'}>`;
 const cellLink = (act, icon, color, t, s = '', extra = '') => `<button class="cell" data-act="${act}"${extra}>${icoBox(icon, color)}<div class="tx"><div class="t">${t}</div>${s ? `<div class="s">${s}</div>` : ''}</div>${CHEV}</button>`;
 const colorPicker = (id, cur) => `<input type="hidden" id="${id}" value="${cur}"><div class="swatches">${COLORS.map(c => `<button class="sw-dot ${c === cur ? 'on' : ''}" data-act="pick" data-target="${id}" data-v="${c}" style="--c:var(--${c})" aria-label="${c}"></button>`).join('')}</div>`;
@@ -778,9 +778,10 @@ const VIEWS = { hoy: () => vHoy(), movs: () => vMovs(), batalla: () => vBatalla(
 function render(resetScroll = false) {
   if (!S || !APP_ON) return;
   SIM = null;
-  $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === TAB));
+  $$('#tabbar button, #side .snav button').forEach(b => b.classList.toggle('on', b.dataset.tab === TAB));
   $('#app').innerHTML = VIEWS[TAB]();
-  $('#topbar').textContent = TITLES[TAB];
+  $('#tbTitle').textContent = TITLES[TAB];
+  $('#sideFoot').innerHTML = sideFoot();
   if (resetScroll) window.scrollTo(0, 0);
   pendingRender = false;
   if (BK) setSync(BK.kind === 'local' ? 'local' : 'ok');
@@ -790,9 +791,15 @@ function safeRender() {
   if (sheetOpen() || (a && a.closest && a.closest('#app') && /INPUT|TEXTAREA|SELECT/.test(a.tagName))) { pendingRender = true; return; }
   render();
 }
+// Pie de la barra lateral (PC): cómo va la batalla y la cuenta
+function sideFoot() {
+  const has = S.loans.length || S.cards.length, p = pctFree(), free = isFree(), cloud = BK && BK.kind === 'cloud', ini = initials();
+  return `${has ? `<button class="sgoal" data-act="tab" data-tab="batalla"><span class="cap">Tu batalla</span><b>${free ? 'Libre de deudas' : 'Libre en ' + ymLabel(projection())}</b>${bar(p, '', 'var(--accent)')}<small>${pc1(p)}% eliminado${free ? '' : ' · faltan ' + gsK(totalDebt())}</small></button>` : ''}
+  <button class="suser" data-act="account" title="Cuenta y datos"><span class="avatar">${ini ? esc(ini) : sym('person')}</span><span class="tx"><b>${esc(S.profile.nombre || 'Tu cuenta')}</b><small><span class="sync syncdot ${cloud ? 'ok' : 'local'}"></span>${cloud ? 'Guardado en la nube' : 'Solo en este dispositivo'}</small></span></button>`;
+}
 function go(tab) { if (!VIEWS[tab]) return; closeSheet(); TAB = tab; lsSet('libre-tab', tab); render(true); }
 function showApp() {
-  APP_ON = true; document.body.classList.remove('auth'); $('#dock').classList.remove('hide');
+  APP_ON = true; document.body.classList.remove('auth'); document.body.classList.add('app'); $('#dock').classList.remove('hide');
   TAB = VIEWS[lsGet('libre-tab')] ? lsGet('libre-tab') : 'hoy';
   render(true);
 }
@@ -806,27 +813,35 @@ function vHoy() {
   const fin = projection(), sinPlan = noPlanEnd(), gain = monthsDiff(fin, sinPlan);
   const vl = varLeft(), tgt = attackOrder().list[0], rs = rings(), d = new Date(), ini = initials();
   const hasDebt = S.loans.length || S.cards.length;
+  const tGasto = tile({ k: 'Hoy podés gastar', icon: 'calendar', color: 'blue', value: fmt(vl.perDay), vcolor: vl.perDay < 30000 ? 'var(--red)' : '', foot: gsK(vl.left) + ' para ' + vl.daysLeft + (vl.daysLeft === 1 ? ' día' : ' días'), act: 'sobres' });
+  const tCofre = tile({ k: 'Cofre de ataque', icon: 'coins', color: 'orange', value: fmt(S.funds.cofre), foot: 'Colchón ' + gsK(goal('colchon').saved) + ' · Caja ' + gsK(goal('emprender').saved), act: 'moveFund' });
+  // En la PC, arriba van cuatro cifras; en el teléfono las dos primeras siguen debajo de las acciones rápidas
+  const kpis = tGasto + tCofre + (hasDebt ? tile({ k: 'Deuda total', icon: 'flame', color: 'orange', value: fmt(tot), foot: pc1(p) + '% eliminado', act: 'tab', extra: ' data-tab="batalla"' })
+    + tile({ k: 'Libre de deudas', icon: 'target', color: 'green', value: isFree() ? '¡Ya!' : cap(ymLabel(fin)), unit: '', foot: gain > 0 ? gain + (gain === 1 ? ' mes' : ' meses') + ' antes que sin el plan' : 'Según tu plan', act: 'tab', extra: ' data-tab="batalla"' }) : '');
   // Orden de la pantalla: 1) cómo va tu ciclo de cobro, 2) qué falta pagar, 3) anotar, 4) consejos, 5) dónde está la plata, 6) la deuda, 7) el juego
   return `
   ${lt('Hoy', DIAS_L[d.getDay()] + ' ' + d.getDate() + ' de ' + MESES_L[d.getMonth()], `<button class="avatar" data-act="tab" data-tab="plan" aria-label="Plan y cuenta">${ini ? esc(ini) : sym('person')}</button>`)}
   ${setupCard()}
+  <div class="kpis only-d">${kpis}</div>
+  <div class="cols"><div class="ca">
   ${cycleCard()}
   ${nextCard()}
   ${nextCobroCard()}
   ${pagosSection()}
+  </div><div class="cb">
   <div class="qa">
     <button data-act="add" data-t="gasto" style="--c:var(--red)"><span>${sym('minus')}</span>Gasto</button>
     <button data-act="add" data-t="ingreso" style="--c:var(--green)"><span>${sym('arrowDown')}</span>Ingreso</button>
     <button data-act="add" data-t="venta" style="--c:var(--indigo)"><span>${sym('bag')}</span>Venta</button>
     <button data-act="cero" style="--c:var(--teal)"><span>${sym('leaf')}</span>No gasté</button>
   </div>
-  <div class="g2 mt">
-    ${tile({ k: 'Hoy podés gastar', icon: 'calendar', color: 'blue', value: fmt(vl.perDay), vcolor: vl.perDay < 30000 ? 'var(--red)' : '', foot: gsK(vl.left) + ' para ' + vl.daysLeft + (vl.daysLeft === 1 ? ' día' : ' días'), act: 'sobres' })}
-    ${tile({ k: 'Cofre de ataque', icon: 'coins', color: 'orange', value: fmt(S.funds.cofre), foot: 'Colchón ' + gsK(goal('colchon').saved) + ' · Caja ' + gsK(goal('emprender').saved), act: 'moveFund' })}
+  <div class="g2 mt only-m">
+    ${tGasto}
+    ${tCofre}
   </div>
   ${coachSection()}
   ${acctSection()}
-  ${hasDebt ? sh('Tu deuda', '<button class="link" data-act="tab" data-tab="batalla">Ver batalla</button>') + `<button class="hp" data-act="tab" data-tab="batalla">
+  ${hasDebt ? '<div class="only-m">' + sh('Tu deuda', '<button class="link" data-act="tab" data-tab="batalla">Ver batalla</button>') + `<button class="hp" data-act="tab" data-tab="batalla">
     <div class="k">Vida total de la deuda</div>
     <div class="n">${vu(fmt(tot))}</div>
     ${bar(100 - p, 'hpbar lg')}
@@ -834,9 +849,11 @@ function vHoy() {
     <hr>
     <div class="g2"><div><div class="k">Libre de deudas</div><div class="m">${isFree() ? '¡Ya!' : ymLabel(fin)}</div></div><div><div class="k">Sin el plan</div><div class="m" style="opacity:.6">${ymLabel(sinPlan)}</div></div></div>
     ${gain > 0 ? `<div class="gain">El plan te libera ${gain} ${gain === 1 ? 'mes' : 'meses'} antes · ver hoja de ruta</div>` : ''}
-  </button>` : ''}
+  </button></div>` : ''}
   ${tgt ? `<div class="gh">Jefe actual</div>` + bossCard(tgt, true)
     : (S.loans.length ? `<div class="card mt2 center"><span class="ico xl" style="--c:var(--yellow);margin:0 auto">${sym('crown')}</span><h3 class="mt">No quedan préstamos</h3><small>Los viajes están desbloqueados en Plan.</small></div>` : '')}
+  </div></div>
+  <div class="cols eq"><div class="ca">
   ${sh('Tu progreso', '<button class="link" data-act="guide">Cómo usar la app</button>')}
   <div class="card">
     <div class="rankrow" style="margin:0 0 8px"><div class="row"><span class="rkic">${sym(r[2])}</span><div><div class="rk">${r[1]}</div><small>Nivel ${lv} · ${fmt(S.xp)} XP · faltan ${250 - S.xp % 250} para el ${lv + 1}</small></div></div>
@@ -844,8 +861,10 @@ function vHoy() {
     ${bar((S.xp % 250) / 2.5, 'xp')}
     <div class="rings" style="margin-bottom:0">${ringsSvg(rs)}<div class="leg">${rs.map(x => `<div><div class="t"><i class="rdot" style="background:${x.color}"></i>${x.name} <span class="s2">· ${x.per}</span></div><div class="v">${x.a}<small> de ${x.b}</small> <span class="s2">· ${Math.round(clamp(x.p, 0, 9.99) * 100)}%</span></div></div>`).join('')}</div></div>
   </div>
-  <div class="gh">Logros · ${Object.keys(S.ach).length} de ${ACH.length}</div>
-  <div class="card"><div class="medals">${ACH.map(a => `<button class="medal ${S.ach[a[0]] ? 'on' : ''}" data-act="achInfo" data-id="${a[0]}" style="--c:var(--${ACH_COLOR[a[0]]})"><b>${sym(a[1])}</b>${esc(a[2])}</button>`).join('')}</div></div>`;
+  </div><div class="cb">
+  ${sh('Logros', `<small>${Object.keys(S.ach).length} de ${ACH.length}</small>`)}
+  <div class="card"><div class="medals">${ACH.map(a => `<button class="medal ${S.ach[a[0]] ? 'on' : ''}" data-act="achInfo" data-id="${a[0]}" style="--c:var(--${ACH_COLOR[a[0]]})"><b>${sym(a[1])}</b>${esc(a[2])}</button>`).join('')}</div></div>
+  </div></div>`;
 }
 /* ---------- Tu ciclo de cobro: de lo que cobraste, qué pagaste, qué falta y qué queda para vivir ---------- */
 function cycleData(k = curCycle()) {
@@ -1043,7 +1062,7 @@ function pagosSection() {
       <div class="v"><span class="num">${fmt(x.a)}</span><small class="payl">Pagar</small></div></button>`; };
   return sh('Falta pagar en este ciclo', '<button class="link" data-act="cobro">Ver plan</button>') +
     `<div class="group ic">${items.length ? items.slice(0, 5).map(row).join('') : `<div class="cell">${icoBox('check', 'green')}<div class="tx"><div class="t">Todo pagado</div><div class="s">No te queda nada por pagar hasta el ${dLabel(cycleNext(k))}</div></div></div>`}
-      ${items.length > 5 ? `<button class="cell" data-act="cobro"><div class="tx" style="color:var(--blue)">Ver los ${items.length} pagos pendientes</div>${CHEV}</button>` : ''}
+      ${items.length > 5 ? `<button class="cell" data-act="cobro"><div class="tx" style="color:var(--accent-t)">Ver los ${items.length} pagos pendientes</div>${CHEV}</button>` : ''}
       ${paid.length ? `<button class="cell" data-act="cobro">${icoBox('check', 'green')}<div class="tx"><div class="t">${paid.length} ${paid.length === 1 ? 'pago hecho' : 'pagos hechos'}</div><div class="s">${gs(sum(paid, m => m.amt))} en este ciclo</div></div>${CHEV}</button>` : ''}</div>`;
 }
 // Guía corta: qué anotar y cuándo, para que todo cuadre
@@ -1226,6 +1245,7 @@ function vMovs() {
   const notes = [sm.ahorro ? `Ahorro y aportes: <b>${gs(sm.ahorro)}</b>, no cuentan como gasto` : '',
     sm.tc ? `Compras con tarjeta: <b>${gs(sm.tc)}</b>, ya cuentan como gasto` : '', sm.pagotc ? `Pagos de tarjeta: <b>${gs(sm.pagotc)}</b>` : ''].filter(Boolean);
   return `${lt('Movimientos', ymLabel(k), `<span class="mnav"><button class="icbtn" data-act="mk" data-d="-1" aria-label="Mes anterior">${sym('left')}</button><button class="icbtn" data-act="mk" data-d="1" aria-label="Mes siguiente" ${k >= ym(today()) ? 'disabled' : ''}>${sym('right')}</button></span>`)}
+  <div class="cols l stick"><div class="ca">
   <div class="card herocard">
     <div class="row between"><span class="cap">Balance del mes</span><span class="cap">${all.length} ${all.length === 1 ? 'movimiento' : 'movimientos'}</span></div>
     <div class="cy-h">${!all.length ? 'Todavía sin movimientos' : sm.neto >= 0 ? 'Quedó a favor' : 'Salió de más'}</div>
@@ -1240,9 +1260,11 @@ function vMovs() {
       <div class="row between"><span class="t">${p[1]}</span><span class="num">${gsK(p[2])} <small>${(p[2] / sm.egresos * 100).toFixed(0)}%</small></span></div><small>${p[3]}</small></div></div>`).join('')}</div>` : ''}
     <p class="cy-foot">${notes.length ? notes.join('. ') + '.' : dcDay() > 1 ? 'Acá se cuenta por mes calendario. Tus sobres y gastos fijos van por ciclo de cobro, en Hoy.' : 'Cada movimiento que anotás suma acá.'}</p>
   </div>
+  </div><div class="cb">
   <div class="seg mt2">${segBtns('mf', 'mf', [['todos', 'Todos'], ['gastos', 'Gastos'], ['ingresos', 'Ingresos'], ['deudas', 'Deudas']], MF)}</div>
   ${Object.keys(days).length ? Object.entries(days).map(([d, ms]) => `<div class="gh dayh"><span>${cap(dayL(d))}</span><b class="num">${dayTot(d, ms)}</b></div><div class="group ic">${ms.map(movRow).join('')}</div>`).join('')
-    : `<div class="card mt2 center"><p class="s2">Nada registrado${MF !== 'todos' ? ' con este filtro' : ''} en ${ymLabel(k)}.</p><div class="caps" style="justify-content:center;margin-top:12px"><button class="btn soft" data-act="add">Registrar ahora</button></div></div>`}`;
+    : `<div class="card mt2 center"><p class="s2">Nada registrado${MF !== 'todos' ? ' con este filtro' : ''} en ${ymLabel(k)}.</p><div class="caps" style="justify-content:center;margin-top:12px"><button class="btn soft" data-act="add">Registrar ahora</button></div></div>`}
+  </div></div>`;
 }
 
 /* =========================================================================
@@ -1333,7 +1355,8 @@ function debtChart() {
   const t = today(), now = totalDebt(), r = sim(), mt = metaInfo();
   const real = S.hist.filter(h => h.d < t).map(h => ({ d: h.d, v: h.m })).concat([{ d: t, v: now }]);
   const proj = [{ d: t, v: now }].concat(r.months.slice(0, 36).map(m => ({ d: m.k + '-' + pad(lastDay(m.k)), v: Math.max(0, m.left), k: m.k })));
-  const W = Math.round(Math.max(280, Math.min(720, document.documentElement.clientWidth || 360) - 64)), H = 184, L = 46, R = 16, T = 14, B = 26;
+  const cw = document.documentElement.clientWidth || 360;
+  const W = Math.round(cw >= 1024 ? clamp((Math.min(cw - (cw >= 1280 ? 256 : 72), 1400) - 88) * 7 / 12 - 40, 320, 730) : Math.max(280, Math.min(720, cw) - 64)), H = 184, L = 46, R = 16, T = 14, B = 26;
   const x0 = dayN(real[0].d), x1 = Math.max(dayN(proj[proj.length - 1].d), mt ? dayN(mt.end) : 0, x0 + 30);
   const vmax = Math.max(1, mt ? mt.v0 : 0, ...real.map(p => p.v), ...proj.map(p => p.v));
   const step = niceStep(vmax / 2.5), ymax = vmax * 1.08;
@@ -1517,15 +1540,20 @@ function vBatalla() {
   const mx = Math.max(1, ...vals);
   const hasDebt = S.loans.length || S.cards.length;
   return `${lt('Batalla', `${nDebt} ${nDebt === 1 ? 'deuda viva' : 'deudas vivas'}`, `<button class="icbtn" data-act="addDebt" aria-label="Agregar deuda">${sym('plus')}</button>`)}
+  <div class="cols"><div class="ca">
   ${hasDebt ? debtCard() : ''}
   ${sinEnt ? `<div class="group ic mt">${cellLink('entFill', 'bank', 'blue', '¿A quién le debés?', `Poné la entidad de ${sinEnt === 1 ? '1 deuda' : sinEnt + ' deudas'} para ir sacándolas de a una`)}</div>` : ''}
+  </div><div class="cb">
   ${nDebt ? sh('Orden de ataque', `<small>${nDebt} ${nDebt === 1 ? 'deuda' : 'deudas'}</small>`) : ''}
   ${cards.map(cardBoss).join('')}
   ${ord.list[0] ? bossCard(ord.list[0], !cards.length) : ''}
   ${ord.list.length > 1 ? `<div class="gh">Después</div><div class="group ic">${ord.list.slice(1).map((l, i) => bossRow(l, i + 2 + (cards.length ? 1 : 0))).join('')}</div>` : ''}
   ${nDebt ? `<p class="gf">${cards.length ? 'Primero la tarjeta: es la que más intereses cobra. ' : ''}${ord.list.length ? why : ''}</p>` : ''}
   ${!S.loans.length && !S.cards.length ? `<div class="card center"><span class="ico xl" style="--c:var(--red);margin:0 auto">${sym('flame')}</span><h3 class="mt">Cargá tus deudas</h3><p class="s2 mt" style="font-size:15px">Cada préstamo es un jefe con barra de vida. Cada pago le quita vida.</p><button class="btn p mt2" data-act="addDebt">Agregar deuda</button></div>` : ''}
+  </div></div>
+  <div class="cols"><div class="ca">
   ${roadmap()}
+  </div><div class="cb">
   ${entSection()}
   ${vals.some(v => v) ? sh('Cuotas por mes', '<small>próximos 12 meses</small>') + `<div class="card herocard">
     <span class="cap">Lo que te debitan los préstamos</span>
@@ -1533,7 +1561,8 @@ function vBatalla() {
       return `<button data-act="barInfo" data-t="${cap(ymLabel(m))}: ${gs(vals[i])} en cuotas" aria-label="${ymLabel(m)}: ${gs(vals[i])}"><em>${chg && vals[i] ? gsK(vals[i]) : ''}</em><i style="height:${(vals[i] / mx * 74).toFixed(1)}%"></i><small>${MESES[+m.slice(5) - 1]}</small></button>`; }).join('')}</div>
     <p class="gf" style="margin:10px 0 0">Si solo pagás las cuotas, sin atacar. Cada escalón que baja es un préstamo que termina: esa plata pasa al siguiente jefe, no a gastos. Tocá una barra para ver el monto.</p></div>` : ''}
   ${dead.length || S.cards.some(c => c.saldo <= 0) ? sh('Derrotados') + `<div class="group ic">${dead.map(l => bossRow(l)).join('')}${S.cards.filter(c => c.saldo <= 0).map(c =>
-    `<button class="cell" data-act="editCard" data-id="${c.id}">${icoBox('check', 'gray')}<div class="tx"><div class="t">${esc(c.name)}</div><div class="s">Tarjeta al día: sin saldo</div></div><span class="pill" style="--c:var(--green)">Domada</span>${CHEV}</button>`).join('')}</div>` : ''}`;
+    `<button class="cell" data-act="editCard" data-id="${c.id}">${icoBox('check', 'gray')}<div class="tx"><div class="t">${esc(c.name)}</div><div class="s">Tarjeta al día: sin saldo</div></div><span class="pill" style="--c:var(--green)">Domada</span>${CHEV}</button>`).join('')}</div>` : ''}
+  </div></div>`;
 }
 
 /* =========================================================================
@@ -1566,6 +1595,7 @@ function vNegocio() {
   const iva = ivaMonth(k), best = Math.max(bestMonthFact(), fact), caja = goal('emprender');
   const last = M.filter(m => m.t === 'venta' || m.t === 'pagoprov' || (m.t === 'gasto' && m.ambito === 'negocio')).sort(byDateDesc).slice(0, 8);
   return `${lt('Negocio', 'Emprender full', `<button class="icbtn" data-act="add" data-t="venta" aria-label="Nueva venta">${sym('plus')}</button>`)}
+  <div class="cols"><div class="ca">
   <div class="card herocard">
     <div class="row between"><span class="cap">Facturación · ${mes}</span><span class="cap">${pc >= 100 ? 'Meta cumplida' : pc.toFixed(0) + '% de la meta'}</span></div>
     <div class="cy-h">Facturaste</div>
@@ -1587,8 +1617,11 @@ function vNegocio() {
     ${tile({ k: 'Caja del negocio', icon: 'briefcase', color: 'indigo', value: fmt(caja.saved), vcolor: caja.saved < 0 ? 'var(--red)' : '', foot: 'capital para comprar', act: 'goal', id: 'emprender' })}
     ${tile({ k: 'Sobre IVA', icon: 'receipt', color: 'gray', value: fmt(S.funds.iva), foot: 'no es tuyo: es del fisco' })}
   </div>
+  </div><div class="cb">
   ${cobrosSection()}
   ${provSection()}
+  </div></div>
+  <div class="cols"><div class="ca">
   ${sh('IVA de ' + mes)}
   <div class="group">
     <div class="cell"><div class="tx"><div class="t">IVA débito</div><div class="s">De tus ventas</div></div><div class="v num">${gs(iva.deb)}</div></div>
@@ -1599,9 +1632,11 @@ function vNegocio() {
   </div>
   <div class="caps" style="margin-top:12px"><button class="btn soft" data-act="payIva">Registrar pago de IVA</button><button class="btn soft" data-act="moveFund" data-from="iva" data-to="cofre">Pasar el sobrante al cofre</button></div>
   <p class="gf">Pagás la diferencia entre el IVA de tus ventas y el de tus compras con factura a tu RUC. El IVA va incluido en el precio: 10% = total ÷ 11, 5% = total ÷ 21. Es un estimado: confirmá tu régimen (IVA, IRE, IRP) con tu contadora.</p>
+  </div><div class="cb">
   ${sh('Últimos movimientos del negocio')}
   ${last.length ? `<div class="group ic">${last.map(movRow).join('')}</div>` : `<div class="card center"><p class="s2">Todavía no hay ventas. La primera desbloquea un logro.</p><button class="btn p mt" data-act="add" data-t="venta">Registrar venta</button></div>`}
-  <div class="group ic mt2">${cellLink('planComSheet', 'briefcase', 'indigo', 'Plan comercial', '7 reglas para vender más y cobrar mejor')}</div>`;
+  <div class="group ic mt2">${cellLink('planComSheet', 'briefcase', 'indigo', 'Plan comercial', '7 reglas para vender más y cobrar mejor')}</div>
+  </div></div>`;
 }
 const PLAN_COM = [
     ['Una oferta, un precio', 'Empaquetá un producto o servicio concreto con precio cerrado.'],
@@ -1744,18 +1779,26 @@ function vPlan() {
   const F = fases(), total = sum(F, f => f[1].length), done = F.reduce((a, f) => a + f[1].filter(t => S.tasks[t[0]]).length, 0);
   const cloud = BK && BK.kind === 'cloud';
   return `${lt('Plan', 'Tu estrategia', `<button class="icbtn" data-act="settings" aria-label="Ajustes">${sym('gear')}</button>`)}
+  <div class="cols"><div class="ca">
   ${distCard()}
   ${fijosSection()}
+  </div><div class="cb">
   ${sh('Sobres del ciclo', '<button class="link" data-act="newBudget">Agregar</button>')}
   <div class="group ic">${S.budget.map(sobreRow).join('')}</div>
   <p class="gf">${cycleLabel(curCycle())}. Se reinician el día que cobrás.</p>
+  </div></div>
+  <div class="cols"><div class="ca">
   ${sh('Ahorro e inversión', '<button class="link" data-act="ahorroSheet">En qué orden</button>')}
   <div class="group ic">${S.goals.map(goalRow).join('')}${commitRow()}</div>
   <p class="gf">Primero el colchón, después invertir y viajar. Los viajes se desbloquean al vencer la deuda y la inversión, con el colchón completo. Los montos son estimados: ajustalos cuando cotices.</p>
+  </div><div class="cb">
   ${sh('Tu camino')}
   <div class="card">${worlds()}</div>
+  </div></div>
+  <div class="cols"><div class="ca">
   ${sh('Misiones', `<small>${done} de ${total}</small>`)}
   ${F.map(f => `<div class="gh">${f[0]}</div><div class="group">${f[1].map(t => `<label class="task ${S.tasks[t[0]] ? 'done' : ''}"><input type="checkbox" ${S.tasks[t[0]] ? 'checked' : ''} data-change="task" data-id="${t[0]}"><span>${t[1]}</span></label>`).join('')}</div>`).join('')}
+  </div><div class="cb">
   ${sh('Más')}
   <div class="group ic">
     ${cellLink('guide', 'sparkles', 'green', 'Cómo usar Libre', 'Qué anotar cada día y el día de cobro')}
@@ -1763,9 +1806,10 @@ function vPlan() {
     ${cellLink('rules', 'book', 'yellow', 'Las 7 reglas del juego')}
     ${cellLink('prompt', 'bubble', 'purple', 'Revisión mensual con Claude', 'Prompt con tus datos actualizados')}
     ${cellLink('settings', 'gear', 'gray', 'Ingresos y ajustes del plan')}
-    <button class="cell" data-act="account">${icoBox('cloud', 'blue')}<div class="tx"><div class="t">Cuenta y datos</div><div class="s"><span class="sync ${cloud ? 'ok' : 'local'}" id="syncDot"></span>${cloud ? esc(USER && USER.email) : 'Solo en este dispositivo'}</div></div>${CHEV}</button>
+    <button class="cell" data-act="account">${icoBox('cloud', 'blue')}<div class="tx"><div class="t">Cuenta y datos</div><div class="s"><span class="sync syncdot ${cloud ? 'ok' : 'local'}"></span>${cloud ? esc(USER && USER.email) : 'Solo en este dispositivo'}</div></div>${CHEV}</button>
   </div>
-  <p class="gf center" style="margin-top:26px">Libre · v2.15.0</p>`;
+  </div></div>
+  <p class="gf center" style="margin-top:26px">Libre · v3.0.0</p>`;
 }
 
 /* =========================================================================
@@ -2183,9 +2227,9 @@ function loanDetail(id) {
     ${dead ? '' : '<p class="gf">Tocá una cuota pendiente para corregir su monto o su fecha con los datos del banco.</p>'}
     <div class="gh">Datos del préstamo</div>
     <div class="group">
-      <button class="cell" data-act="editLoan" data-id="${l.id}"><div class="tx s2">Entidad</div><div class="v">${entOf(l) ? esc(entOf(l)) : '<span style="color:var(--blue)">Agregar</span>'}</div>${CHEV}</button>
+      <button class="cell" data-act="editLoan" data-id="${l.id}"><div class="tx s2">Entidad</div><div class="v">${entOf(l) ? esc(entOf(l)) : '<span style="color:var(--accent-t)">Agregar</span>'}</div>${CHEV}</button>
       <div class="cell"><div class="tx s2">Cuota del plan</div><div class="v num">${gs(l.cuota)}</div></div>
-      <button class="cell" data-act="editLoan" data-id="${l.id}"><div class="tx s2">TAE</div><div class="v">${l.tae ? esc(l.tae) + '%' : '<span style="color:var(--blue)">Agregar</span>'}</div>${CHEV}</button>
+      <button class="cell" data-act="editLoan" data-id="${l.id}"><div class="tx s2">TAE</div><div class="v">${l.tae ? esc(l.tae) + '%' : '<span style="color:var(--accent-t)">Agregar</span>'}</div>${CHEV}</button>
     </div>
     ${fondoCard(l)}
     <button class="btn w mt2" style="--c:var(--red)" data-act="delLoan" data-id="${l.id}">Eliminar deuda</button>
@@ -3159,21 +3203,21 @@ function accountSheet() {
   const cloud = BK && BK.kind === 'cloud', local = cloud ? Store.readLocalData() : null;
   openSheet(`${head('Cuenta y datos')}
     <div class="group ic">
-      <div class="cell">${icoBox(cloud ? 'cloud' : 'phone', cloud ? 'blue' : 'gray')}<div class="tx"><div class="t">${cloud ? esc(USER.email) : 'Solo este dispositivo'}</div><div class="s"><span class="sync ${cloud ? 'ok' : 'local'}" id="syncDot"></span>${cloud ? 'Sincronizado en la nube' : 'Sin cuenta: los datos viven en este navegador'}</div></div></div>
+      <div class="cell">${icoBox(cloud ? 'cloud' : 'phone', cloud ? 'blue' : 'gray')}<div class="tx"><div class="t">${cloud ? esc(USER.email) : 'Solo este dispositivo'}</div><div class="s"><span class="sync syncdot ${cloud ? 'ok' : 'local'}"></span>${cloud ? 'Sincronizado en la nube' : 'Sin cuenta: los datos viven en este navegador'}</div></div></div>
     </div>
     ${cloud ? `<div class="group mt">
-      <button class="cell" data-act="resetPass"><div class="tx" style="color:var(--blue)">Cambiar contraseña</div></button>
+      <button class="cell" data-act="resetPass"><div class="tx" style="color:var(--accent-t)">Cambiar contraseña</div></button>
       <button class="cell" data-act="logout"><div class="tx" style="color:var(--red)">Cerrar sesión</div></button></div>`
-    : `<div class="group mt"><button class="cell" data-act="goCloud"><div class="tx" style="color:var(--blue)">${Store.cloudConfigured() ? 'Iniciar sesión o crear cuenta' : 'Configurar la nube (ver README)'}</div></button></div>
+    : `<div class="group mt"><button class="cell" data-act="goCloud"><div class="tx" style="color:var(--accent-t)">${Store.cloudConfigured() ? 'Iniciar sesión o crear cuenta' : 'Configurar la nube (ver README)'}</div></button></div>
        <p class="gf">Con una cuenta, tus datos quedan en la nube y los ves desde el celular y la compu.</p>`}
     <div class="gh">Seguridad en este dispositivo</div>
     <div class="group" id="lockGroup"><div class="cell"><div class="tx s2">Buscando Face ID o huella…</div></div></div>
     <p class="gf">Con el bloqueo activo, la app pide Face ID o huella al abrirse y al volver después de un minuto. Funciona también sin internet.</p>
     <div class="gh">Copias de seguridad</div>
     <div class="group">
-      <button class="cell" data-act="export"><div class="tx" style="color:var(--blue)">Descargar copia (.json)</div></button>
-      <label class="cell"><div class="tx" style="color:var(--blue)">Importar copia (.json)</div><input type="file" accept=".json,application/json" class="hide" data-change="importFile"></label>
-      ${local ? '<button class="cell" data-act="uploadLocal"><div class="tx" style="color:var(--blue)">Subir datos de este dispositivo a la nube</div></button>' : ''}
+      <button class="cell" data-act="export"><div class="tx" style="color:var(--accent-t)">Descargar copia (.json)</div></button>
+      <label class="cell"><div class="tx" style="color:var(--accent-t)">Importar copia (.json)</div><input type="file" accept=".json,application/json" class="hide" data-change="importFile"></label>
+      ${local ? '<button class="cell" data-act="uploadLocal"><div class="tx" style="color:var(--accent-t)">Subir datos de este dispositivo a la nube</div></button>' : ''}
     </div>
     <p class="gf">Importar reemplaza todo lo actual. Acepta copias de esta versión y de la anterior (libre-de-deudas.html).</p>
     <div class="group mt2"><button class="cell" data-act="resetAll"><div class="tx" style="color:var(--red)">Borrar todo y empezar de cero</div></button></div>`);
@@ -3336,7 +3380,7 @@ window.addEventListener('offline', () => netBadge());
 function showSplash() { $('#app').innerHTML = '<div class="splash"><div class="spin"></div></div>'; }
 function authShell(inner) {
   hideLock(); // sin sesión no hay datos que proteger
-  APP_ON = false; document.body.classList.add('auth'); $('#dock').classList.add('hide'); closeSheet();
+  APP_ON = false; document.body.classList.add('auth'); document.body.classList.remove('app'); $('#dock').classList.add('hide'); closeSheet();
   $('#app').innerHTML = `<div class="auth-wrap"><img class="appicon" src="assets/icon.svg" alt="">${inner}</div>`;
 }
 function showLogin(msg = '') {
@@ -3540,6 +3584,7 @@ document.addEventListener('keydown', e => {
 });
 $('#sheetBg').addEventListener('click', e => { if (e.target.id === 'sheetBg') closeSheet(); });
 $('#fab').addEventListener('click', () => { haptic(); openAdd(); });
+['(min-width:1024px)', '(min-width:1280px)'].forEach(q => { try { matchMedia(q).addEventListener('change', () => safeRender()); } catch (e) {} });
 window.addEventListener('scroll', () => { $('#topbar').classList.toggle('on', APP_ON && window.scrollY > 52); }, { passive: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && APP_ON && !sheetOpen()) render(); });
 
