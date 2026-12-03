@@ -1,6 +1,6 @@
 // Libre · matá la deuda como en un juego, emprendé y desbloqueá tus viajes.
-import * as Store from './store.js?v=2.14.0';
-import * as Merge from './merge.js?v=2.14.0';
+import * as Store from './store.js?v=2.15.0';
+import * as Merge from './merge.js?v=2.15.0';
 
 /* =========================================================================
    Utilidades
@@ -283,7 +283,8 @@ function onData({ state, movs, synced = true }) {
     if (!APP_ON) showApp(); else safeRender();
   }
   // Los logros se revisan recién con los datos al día de la nube, nunca con la copia guardada en el dispositivo
-  if (synced && !SYNCED) { SYNCED = true; const before = stable(S); checkAch(); if (stable(S) !== before) { commit(); safeRender(); } }
+  if (synced && !SYNCED) { SYNCED = true; const before = stable(S); checkAch();
+    if (!S.settings.metaLibre && totalDebt() > 0 && !sim().never) S.settings.metaLibre = projection(); if (stable(S) !== before) { commit(); safeRender(); } }
 }
 
 /* =========================================================================
@@ -1318,13 +1319,23 @@ function roadmap() {
 let DCH = null; // puntos del gráfico para el tooltip
 const niceStep = raw => { const p = Math.pow(10, Math.floor(Math.log10(Math.max(raw, 1)))), f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; };
 const dayN = s => Date.parse(s + 'T12:00:00') / 864e5;
+// Meta de libertad: baja pareja desde tu primer día hasta cero en el mes elegido. Si tu deuda va por debajo, vas adelantado.
+function metaInfo() {
+  const k = S.settings.metaLibre; if (!/^\d{4}-\d{2}$/.test(k || '')) return null;
+  const t = today(), h0 = S.hist[0] && S.hist[0].d < t ? S.hist[0] : null, now = totalDebt();
+  const d0 = h0 ? h0.d : t, v0 = h0 ? h0.m : now, end = k + '-' + pad(lastDay(k)), span = dayN(end) - dayN(d0);
+  if (!v0 || span <= 0) return null;
+  const at = d => Math.max(0, Math.round(v0 * (1 - (dayN(d) - dayN(d0)) / span)));
+  // diff > 0: debés menos de lo que marca la línea. dias: cuántos días de ventaja (o de atraso) es eso.
+  return { k, d0, v0, end, at, diff: at(t) - now, dias: Math.round(dayN(d0) + (1 - now / v0) * span - dayN(t)) };
+}
 function debtChart() {
-  const t = today(), now = totalDebt(), r = sim();
+  const t = today(), now = totalDebt(), r = sim(), mt = metaInfo();
   const real = S.hist.filter(h => h.d < t).map(h => ({ d: h.d, v: h.m })).concat([{ d: t, v: now }]);
   const proj = [{ d: t, v: now }].concat(r.months.slice(0, 36).map(m => ({ d: m.k + '-' + pad(lastDay(m.k)), v: Math.max(0, m.left), k: m.k })));
   const W = Math.round(Math.max(280, Math.min(720, document.documentElement.clientWidth || 360) - 64)), H = 184, L = 46, R = 16, T = 14, B = 26;
-  const x0 = dayN(real[0].d), x1 = Math.max(dayN(proj[proj.length - 1].d), x0 + 30);
-  const vmax = Math.max(1, ...real.map(p => p.v), ...proj.map(p => p.v));
+  const x0 = dayN(real[0].d), x1 = Math.max(dayN(proj[proj.length - 1].d), mt ? dayN(mt.end) : 0, x0 + 30);
+  const vmax = Math.max(1, mt ? mt.v0 : 0, ...real.map(p => p.v), ...proj.map(p => p.v));
   const step = niceStep(vmax / 2.5), ymax = vmax * 1.08;
   const X = d => +(L + (dayN(d) - x0) / (x1 - x0) * (W - L - R)).toFixed(1);
   const Y = v => +(T + (1 - v / ymax) * (H - T - B)).toFixed(1);
@@ -1332,7 +1343,7 @@ function debtChart() {
   for (let v = 0; v <= ymax; v += step) grid += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 8}" y="${Y(v) + 4}" text-anchor="end">${v ? gsK(v) : '0'}</text>`;
   // Etiquetas de meses (sin pisarse)
   let xl = '', lastX = -99, k = ym(real[0].d);
-  const kEnd = ym(proj[proj.length - 1].d);
+  const kEnd = mt && mt.k > ym(proj[proj.length - 1].d) ? mt.k : ym(proj[proj.length - 1].d);
   while (k <= kEnd) {
     const x = X(k + '-01');
     if (x >= L && x - lastX >= 42 && x <= W - R - 10) { xl += `<text x="${x}" y="${H - 7}" text-anchor="middle">${MESES[+k.slice(5) - 1]}${k.endsWith('-01') || lastX < 0 ? ' ' + k.slice(2, 4) : ''}</text>`; lastX = x; }
@@ -1343,17 +1354,30 @@ function debtChart() {
   const area = pr + `V${Y(0)}H${X(real[0].d)}Z`;
   const pp = proj.length > 1 ? 'M' + proj.map(p => X(p.d) + ',' + Y(p.v)).join('L') : '';
   const end = proj[proj.length - 1], free = proj.length > 1 && end.v <= 0;
+  const mv = d => mt && d >= mt.d0 ? mt.at(d) : null;
   DCH = {
     W, H, i: -1,
-    pts: real.map((p, i) => ({ x: X(p.d), y: Y(p.v), v: p.v, lab: p.d === t ? 'Hoy' : dLabel(p.d), kind: 'real', i }))
-      .concat(proj.slice(1).map(p => ({ x: X(p.d), y: Y(p.v), v: p.v, lab: 'Fin de ' + MESES_L[+p.k.slice(5) - 1] + ' ' + p.k.slice(0, 4), kind: 'proj' })))
+    pts: real.map((p, i) => ({ x: X(p.d), y: Y(p.v), v: p.v, mv: mv(p.d), lab: p.d === t ? 'Hoy' : dLabel(p.d), kind: 'real', i }))
+      .concat(proj.slice(1).map(p => ({ x: X(p.d), y: Y(p.v), v: p.v, mv: mv(p.d), lab: 'Fin de ' + MESES_L[+p.k.slice(5) - 1] + ' ' + p.k.slice(0, 4), kind: 'proj' })))
   };
+  // Línea de la meta con su rótulo a mitad de camino, del lado donde no pasa tu línea
+  let meta = '';
+  if (mt) {
+    const xa = X(mt.d0), ya = Y(mt.v0), xb = X(mt.end), yb = Y(0), xm = (xa + xb) / 2, ym2 = (ya + yb) / 2, dm = (dayN(mt.d0) + dayN(mt.end)) / 2;
+    // tu deuda (real o proyectada) en esa fecha: si está por encima de la meta, el rótulo va por debajo
+    const serie = dm <= dayN(t) ? (real.filter(p => dayN(p.d) <= dm).pop() || real[0]).v
+      : (() => { for (let i = 1; i < proj.length; i++) { const a = dayN(proj[i - 1].d), b = dayN(proj[i].d); if (dm <= b) return proj[i - 1].v + (proj[i].v - proj[i - 1].v) * (dm - a) / Math.max(1, b - a); } return proj[proj.length - 1].v; })();
+    const arriba = serie <= mt.at(dStr(new Date(dm * 864e5)));
+    meta = `<path class="meta" d="M${xa},${ya}L${xb},${yb}"/><circle class="mdot" cx="${xb}" cy="${yb}" r="4"/>
+      <text x="${arriba ? xm + 8 : xm - 8}" y="${arriba ? ym2 - 7 : ym2 + 16}" text-anchor="${arriba ? 'start' : 'end'}" class="lbl">Meta · ${MESES[+mt.k.slice(5) - 1]} ${mt.k.slice(2, 4)}</text>`;
+  }
   DCH.today = real.length - 1;
-  const label = `Deuda total: ${gs(now)} hoy. ${free ? 'Llega a cero en ' + ymLabel(end.k) + ' según la hoja de ruta.' : ''} Usá las flechas para recorrer el gráfico.`;
+  const label = `Deuda total: ${gs(now)} hoy. ${free ? 'A este ritmo llega a cero en ' + ymLabel(end.k) + '.' : ''}${mt ? ' Meta: ' + ymLabel(mt.k) + '; ' + (mt.diff >= 0 ? 'vas ' + gs(mt.diff) + ' por delante.' : 'vas ' + gs(-mt.diff) + ' por detrás.') : ''} Usá las flechas para recorrer el gráfico.`;
   return `<div class="dchart">
     <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" tabindex="0" role="img" aria-label="${esc(label)}">
       <g class="grid">${grid}</g>${xl}
       <path class="wash" d="${area}"/>
+      ${meta}
       ${pp ? `<path class="proj" d="${pp}"/>` : ''}
       <path class="real" d="${pr}"/>
       ${free ? `<text x="${X(end.d)}" y="${Y(0) - 8}" text-anchor="end" class="lbl">Libre · ${MESES[+end.k.slice(5) - 1]} ${end.k.slice(2, 4)}</text>` : ''}
@@ -1376,9 +1400,10 @@ function dchartShow(i) {
   const s = document.createElement('span'); const key = document.createElement('i'); key.className = 'lk' + (p.kind === 'proj' ? ' d' : '');
   s.append(key, document.createTextNode(p.lab + (p.kind === 'proj' ? ' · proyección' : ' · real')));
   tip.replaceChildren(b, s);
+  if (p.mv != null) { const m = document.createElement('span'), km = document.createElement('i'); km.className = 'lk m'; m.append(km, document.createTextNode('Meta ' + gs(p.mv) + (p.v <= p.mv ? ' · por delante' : ' · por detrás'))); tip.append(m); }
   const w = svg.getBoundingClientRect().width, sc = w / DCH.W;
-  tip.style.left = clamp(p.x * sc, 80, w - 80) + 'px';
-  tip.style.top = (p.y < DCH.H * 0.45 ? (DCH.H - 26) * sc - 50 : 0) + 'px';
+  tip.style.left = clamp(p.x * sc, 96, w - 96) + 'px';
+  tip.style.top = (p.y < DCH.H * 0.45 ? (DCH.H - 26) * sc - (p.mv != null ? 70 : 50) : 0) + 'px';
   tip.classList.add('on');
 }
 function dchartHide() {
@@ -1398,21 +1423,38 @@ function debtCard() {
   const first = S.hist.find(h => ym(h.d) === k0);
   const startM = debtAt(prevEnd) ?? (first ? first.m : tot), mes = startM - tot;
   const sg = v => v > 0 ? '−' + gsK(v) : v < 0 ? '+' + gsK(-v) : '0';
-  const fin = projection(), gain = monthsDiff(fin, noPlanEnd()), free = isFree();
+  const fin = projection(), gain = monthsDiff(fin, noPlanEnd()), free = isFree(), mt = free ? null : metaInfo();
   // Tarjeta protagonista de Batalla: cuánto debés, cuándo sos libre y cómo viene bajando
   return `<div class="card herocard">
     <div class="row between"><span class="cap">Tu deuda</span><span class="cap">${pc1(pctFree())}% eliminado</span></div>
     <div class="cy-h">${free ? 'Ya no debés nada' : 'Todavía debés'}</div>
     <div class="hero num">${vu(fmt(tot))}</div>
-    <p class="hero-sub">${free ? 'Sos libre de deudas.' : `Libre en <b>${ymLabel(fin)}</b>${gain > 0 ? `, ${gain} ${gain === 1 ? 'mes' : 'meses'} antes que pagando solo las cuotas.` : '.'}`}</p>
+    <p class="hero-sub">${free ? 'Sos libre de deudas.' : mt
+      ? `Tu meta: libre en <b>${ymLabel(mt.k)}</b>. ${mt.diff >= 0 ? `Vas <b>${gsK(mt.diff)}</b> por delante de la línea${mt.dias > 1 ? ', unos ' + mt.dias + ' días de ventaja' : ''}.` : `Vas <b class="neg">${gsK(-mt.diff)}</b> por detrás de la línea${mt.dias < -1 ? ', unos ' + (-mt.dias) + ' días de atraso' : ''}.`}${fin !== mt.k ? ` A este ritmo terminás en <b>${ymLabel(fin)}</b>.` : ''}`
+      : `Libre en <b>${ymLabel(fin)}</b>${gain > 0 ? `, ${gain} ${gain === 1 ? 'mes' : 'meses'} antes que pagando solo las cuotas.` : '.'}`}</p>
     ${debtChart()}
-    <div class="lkeys"><span><i></i>Lo que pasó</span><span><i class="d"></i>Hoja de ruta</span></div>
-    <div class="stats">
+    <div class="lkeys"><span><i></i>Tu deuda</span><span><i class="d"></i>A este ritmo</span>${mt ? '<span><i class="m"></i>Tu meta</span>' : ''}</div>
+    <div class="stats ${mt ? 'four' : ''}">
       <div><div class="k">Al empezar</div><div class="n">${gsK(ini)}</div></div>
       <div><div class="k">Bajaste</div><div class="n ${baj > 0 ? 'pos' : ''}">${sg(baj)}</div></div>
       <div><div class="k">Este mes</div><div class="n ${mes > 0 ? 'pos' : mes < 0 ? 'neg' : ''}">${sg(mes)}</div></div>
+      ${mt ? `<div><div class="k">${mt.diff >= 0 ? 'Ventaja' : 'Atraso'}</div><div class="n ${mt.diff >= 0 ? 'pos' : 'neg'}">${gsK(Math.abs(mt.diff))}</div></div>` : ''}
     </div>
+    ${free ? '' : `<div class="caps"><button class="btn soft" data-act="metaSheet">${mt ? 'Cambiar meta' : 'Poner una meta'}</button></div>`}
   </div>`;
+}
+function metaSheet() {
+  const fin = projection(), k = S.settings.metaLibre || fin;
+  openSheet(`${head('Tu meta', '<button class="link b" data-act="saveMeta">Guardar</button>', '<button class="link" data-act="close">Cancelar</button>')}
+    <p class="gf" style="margin:0 4px 12px">El mes en que te proponés no deber nada. En el gráfico, la línea gris baja pareja desde donde empezaste hasta ese mes: si tu deuda va por debajo, vas adelantado.</p>
+    <div class="group">${field('Libre en', `<input id="mtK" type="month" value="${esc(k)}" min="${ym(today())}" placeholder="2027-04">`)}</div>
+    <p class="gf">Con tu plan de hoy terminarías en <b>${ymLabel(fin)}</b>. Una meta sirve si es exigente pero posible.</p>
+    <div class="caps"><button class="btn soft" data-act="saveMeta" data-k="${fin}">Usar ${ymLabel(fin)}</button></div>`);
+}
+function saveMeta(k) {
+  const v = k || ($('#mtK') || {}).value || '';
+  if (!/^\d{4}-\d{2}$/.test(v) || v < ym(today())) return toast('Elegí un mes de acá en adelante');
+  S.settings.metaLibre = v; commit(); closeSheet(); render(); toast('Meta: libre en ' + ymLabel(v));
 }
 
 /* ---------- Deudas por entidad (a quién le debés) ---------- */
@@ -1723,7 +1765,7 @@ function vPlan() {
     ${cellLink('settings', 'gear', 'gray', 'Ingresos y ajustes del plan')}
     <button class="cell" data-act="account">${icoBox('cloud', 'blue')}<div class="tx"><div class="t">Cuenta y datos</div><div class="s"><span class="sync ${cloud ? 'ok' : 'local'}" id="syncDot"></span>${cloud ? esc(USER && USER.email) : 'Solo en este dispositivo'}</div></div>${CHEV}</button>
   </div>
-  <p class="gf center" style="margin-top:26px">Libre · v2.14.0</p>`;
+  <p class="gf center" style="margin-top:26px">Libre · v2.15.0</p>`;
 }
 
 /* =========================================================================
@@ -3436,6 +3478,7 @@ const ACT = {
   settings: () => settingsSheet(), saveSettings: () => saveSettings(), theme: d => setTheme(d.v),
   account: () => accountSheet(), rules: () => rulesSheet(), prompt: () => promptSheet(), copyPrompt: () => copyPrompt(),
   export: () => exportData(),
+  metaSheet: () => metaSheet(), saveMeta: d => saveMeta(d.k),
   next: () => nextSheet(), fondos: () => fondosSheet(), saveFondos: () => saveFondos(),
   importGo: (d, el) => { if (!armed(el) || !IMPORT) return; const r = IMPORT; IMPORT = null; replaceAll(r.state, r.movs); closeSheet(); render(true); toast('Copia importada'); },
   uploadLocal: (d, el) => { if (!armed(el)) return; const l = Store.readLocalData(); if (l) { replaceAll(l.state, l.movs); closeSheet(); render(); toast('Datos subidos a la nube'); } },

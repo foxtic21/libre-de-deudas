@@ -526,11 +526,13 @@ button.eyebrow svg.i{width:13px;height:13px;stroke-width:2.6}
 .dchart svg:focus-visible{outline:2px solid var(--blue);outline-offset:4px;border-radius:6px}
 .dchart .grid line{stroke:var(--sep);stroke-width:1;shape-rendering:crispEdges}
 .dchart text{font-size:11px;fill:var(--label2);font-variant-numeric:tabular-nums;font-family:inherit}
-.dchart text.lbl{font-weight:600;fill:var(--label)}
+.dchart text.lbl{font-weight:600;fill:var(--label);paint-order:stroke;stroke:var(--bg2);stroke-width:3px;stroke-linejoin:round}
 .dchart .real{fill:none;stroke:var(--red);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 .dchart .wash{fill:var(--red);opacity:.1}
 .dchart .proj{fill:none;stroke:var(--red);stroke-width:2;stroke-dasharray:2 5;stroke-linecap:round;opacity:.55}
 .dchart .dot{fill:var(--red);stroke:var(--bg2);stroke-width:2}
+.dchart .meta{fill:none;stroke:var(--label2);stroke-width:1.5;stroke-linecap:round}
+.dchart .mdot{fill:var(--bg2);stroke:var(--label2);stroke-width:2}
 .dchart .xh{stroke:var(--label3);stroke-width:1;opacity:0}
 .dchart .hov{opacity:0}
 .dchart .xh.on,.dchart .hov.on{opacity:1}
@@ -542,6 +544,7 @@ button.eyebrow svg.i{width:13px;height:13px;stroke-width:2.6}
 .dchart .tip span{display:flex;align-items:center;gap:6px}
 .lk,.lkeys i{display:inline-block;width:14px;height:0;border-top:2px solid var(--red);flex:none}
 .lk.d,.lkeys i.d{border-top-style:dotted;opacity:.7}
-.lkeys{display:flex;gap:16px;font-size:12px;color:var(--label2);margin-top:8px}
+.lk.m,.lkeys i.m{border-top-color:var(--label2);border-top-width:1.5px}
+.lkeys{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--label2);margin-top:8px}
 .lkeys span{display:flex;align-items:center;gap:6px}
 @media (max-width:380px){ .symgrid{grid-template-columns:repeat(6,1fr)} .bignum{font-size:29px} }
