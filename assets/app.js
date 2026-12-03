@@ -1,5 +1,6 @@
 // Libre · matá la deuda como en un juego, emprendé y desbloqueá tus viajes.
-import * as Store from './store.js?v=2.11.0';
+import * as Store from './store.js?v=2.12.0';
+import * as Merge from './merge.js?v=2.12.0';
 
 /* =========================================================================
    Utilidades
@@ -227,19 +228,28 @@ function importAny(o) {
    ========================================================================= */
 let S = null, M = [], BK = null, STOP = null, USER = null;
 let LAST = '', firstData = true, pendingRender = false, APP_ON = false;
+let PREV = null, SYNCED = false; // PREV: el estado tal como quedó en el último guardado o lectura (para saber qué cambió)
 let TAB = 'hoy', MK = ym(today()), MF = 'todos';
 
-const movSig = ms => ms.length + ':' + ms.reduce((a, m) => Math.max(a, m.ts || 0), 0);
+const movSig = ms => ms.map(stable).sort().join('|');
+const copy = o => JSON.parse(JSON.stringify(o));
+// Estado de la nube + cambios que todavía no se sumaron
+function fold(state, ops) {
+  const s = normalize(ops.reduce((st, x) => Merge.apply(st, JSON.parse(x.j)), normalize(state)));
+  snapDebt(s); return s;
+}
 function setSync(s) { const d = $('#syncDot'); if (d) d.className = 'sync ' + s; }
-function commit({ add = [], del = [] } = {}) {
+// Guarda: en la nube sube solo lo que cambió. abs: los saldos escritos a mano se reemplazan en lugar de sumarse. all: reemplaza todo.
+function commit({ add = [], del = [], abs = false, all = false } = {}) {
   snapDebt();
+  const changes = all ? Merge.whole(S) : Merge.diff(PREV || {}, S, { abs }); PREV = copy(S);
   add.forEach(m => { M = M.filter(x => x.id !== m.id); M.push(m); });
   if (del.length) M = M.filter(m => !del.includes(m.id));
   LAST = stable(S) + '|' + movSig(M);
   if (!BK) return;
   const kind = BK.kind;
   setSync(kind === 'local' ? 'local' : 'saving');
-  Promise.resolve(BK.write({ state: S, add, del, movs: M }))
+  Promise.resolve(BK.write({ state: S, changes, add, del, movs: M }))
     .then(() => setSync(kind === 'local' ? 'local' : 'ok'))
     .catch(e => { console.error(e); setSync('error'); toast('No se pudo guardar: ' + (e.code || e.message)); });
 }
@@ -247,18 +257,18 @@ function replaceAll(state, movs) {
   const ids = new Set(movs.map(m => m.id));
   const del = M.map(m => m.id).filter(id => !ids.has(id));
   S = normalize(state); M = [];
-  commit({ add: movs, del });
+  commit({ add: movs, del, all: true });
 }
-function onData({ state, movs, pending }) {
-  // Eco de nuestras propias escrituras. Al abrir sin internet con cambios sin subir, la primera
-  // lectura viene "pendiente": hay que mostrarla igual o la app queda en la pantalla de carga.
-  if (pending && !firstData) return;
+function onData({ state, movs, synced = true }) {
   if (!state) { if (firstData) { firstData = false; showOnboarding(); } return; }
   const sig = stable(state) + '|' + movSig(movs || []);
-  if (!firstData && sig === LAST) return;
-  firstData = false; LAST = sig;
-  S = normalize(state); M = movs || [];
-  if (!APP_ON) showApp(); else safeRender();
+  if (firstData || sig !== LAST) {
+    firstData = false; LAST = sig;
+    S = normalize(state); M = movs || []; PREV = copy(S); SIM = null;
+    if (!APP_ON) showApp(); else safeRender();
+  }
+  // Los logros se revisan recién con los datos al día de la nube, nunca con la copia guardada en el dispositivo
+  if (synced && !SYNCED) { SYNCED = true; const before = stable(S); checkAch(); if (stable(S) !== before) { commit(); safeRender(); } }
 }
 
 /* =========================================================================
@@ -403,14 +413,14 @@ function payWindow(k = curCycle()) { return { dc: dcDay(), pay: cycleStart(k), n
 const receivables = () => M.filter(m => m.t === 'venta' && m.cobrada === false).sort(byDateDesc);
 
 // Foto diaria de la deuda para el gráfico "Cómo baja tu deuda"
-function snapDebt() {
-  if (!S) return;
-  const t = today(), m = totalDebt(), p = provDebt(), h = S.hist;
-  if (!h.length && S.initialTotal > 0 && S.created && S.created < t) h.push({ d: S.created, m: S.initialTotal, p: 0 });
+function snapDebt(s = S) {
+  if (!s) return;
+  const t = today(), m = totalDebt(s), p = provDebt(s), h = s.hist;
+  if (!h.length && s.initialTotal > 0 && s.created && s.created < t) h.push({ d: s.created, m: s.initialTotal, p: 0 });
   const last = h[h.length - 1];
   if (last && last.d === t) { last.m = m; last.p = p; }
   else if (!last || last.m !== m || last.p !== p) h.push({ d: t, m, p });
-  if (h.length > 900) S.hist = h.slice(-900);
+  if (h.length > 900) s.hist = h.slice(-900);
 }
 // Valor de la deuda en una fecha (la última foto hasta ese día)
 function debtAt(d) { let v = null; for (const x of S.hist) { if (x.d <= d) v = x.m; else break; } return v; }
@@ -673,7 +683,7 @@ function revertMov(m) {
       if (!m.undo) toast('Movimiento de la versión anterior: el cronograma no se pudo revertir.');
       break;
     }
-    case 'pagotc': { const c = card(m.card); if (c) { if (m.prevSaldo != null) c.saldo = m.prevSaldo; else c.saldo += m.amt; if (m.prevExtracto != null) c.extracto = m.prevExtracto; } break; }
+    case 'pagotc': { const c = card(m.card); if (c) { c.saldo += m.prevSaldo != null ? Math.min(m.amt, Math.max(0, m.prevSaldo)) : m.amt; if (m.prevExtracto != null && m.amt >= m.prevExtracto) c.extracto += m.prevExtracto; } break; }
   }
   SIM = null;
 }
@@ -762,7 +772,6 @@ function go(tab) { if (!VIEWS[tab]) return; closeSheet(); TAB = tab; lsSet('libr
 function showApp() {
   APP_ON = true; document.body.classList.remove('auth'); $('#dock').classList.remove('hide');
   TAB = VIEWS[lsGet('libre-tab')] ? lsGet('libre-tab') : 'hoy';
-  const before = stable(S); checkAch(); snapDebt(); if (stable(S) !== before) commit();
   render(true);
 }
 
@@ -1576,7 +1585,7 @@ function vPlan() {
     ${cellLink('settings', 'gear', 'gray', 'Ingresos y ajustes del plan')}
     <button class="cell" data-act="account">${icoBox('cloud', 'blue')}<div class="tx"><div class="t">Cuenta y datos</div><div class="s"><span class="sync ${cloud ? 'ok' : 'local'}" id="syncDot"></span>${cloud ? esc(USER && USER.email) : 'Solo en este dispositivo'}</div></div>${CHEV}</button>
   </div>
-  <p class="gf center" style="margin-top:26px">Libre · v2.11.0</p>`;
+  <p class="gf center" style="margin-top:26px">Libre · v2.12.0</p>`;
 }
 
 /* =========================================================================
@@ -2105,7 +2114,7 @@ function saveCard(id) {
   const v = { name: $('#cN').value.trim() || 'Tarjeta', entidad: $('#cEnt').value.trim(), saldo: parseN($('#cS').value), linea: parseN($('#cL').value), tan: $('#cT').value.trim(), extracto: parseN($('#cE').value), minimo: parseN($('#cM').value), vence: $('#cV').value };
   if (id) Object.assign(card(id), v);
   else { S.cards.push(Object.assign({ id: uid() }, v)); S.initialTotal += v.saldo; addXP(10); }
-  commit(); closeSheet(); render(); toast(id ? 'Tarjeta actualizada' : 'Tarjeta agregada');
+  commit({ abs: true }); closeSheet(); render(); toast(id ? 'Tarjeta actualizada' : 'Tarjeta agregada');
 }
 function delCard(id) { const c = card(id); S.initialTotal = Math.max(0, S.initialTotal - Math.max(0, c.saldo)); S.cards = S.cards.filter(x => x.id !== id); commit(); closeSheet(); render(); }
 function payCardSheet(id) {
@@ -3134,12 +3143,12 @@ function showOnboarding() {
     </div>
     ${cloud ? '<div class="center mt2"><button class="link" style="font-size:15px" data-act="logout">Cerrar sesión</button></div>' : ''}`);
 }
-function stopData() { if (STOP) STOP(); STOP = null; BK = null; S = null; M = []; firstData = true; LAST = ''; USER = null; }
+function stopData() { if (STOP) STOP(); STOP = null; BK = null; S = null; M = []; PREV = null; SYNCED = false; firstData = true; LAST = ''; USER = null; }
 function startLocal() { stopData(); showSplash(); BK = Store.localBackend(); STOP = BK.start(onData); }
 async function startCloud(user) {
   stopData(); USER = user; showSplash();
   try {
-    BK = await Store.cloudBackend(user);
+    BK = await Store.cloudBackend(user, fold);
     STOP = BK.start(onData, err => { console.error(err); setSync('error'); toast('Error de la nube: ' + (err.code || err.message)); });
   } catch (e) { console.error(e); showLogin('No se pudo conectar con la nube.'); }
 }

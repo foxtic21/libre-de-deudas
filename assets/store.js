@@ -1,6 +1,8 @@
 // Persistencia de Libre: "local" (solo este dispositivo) o "nube" (Firebase Auth + Firestore).
-// Estructura en la nube:  users/{uid}            → estado (deudas, sobres, metas, ajustes)
-//                         users/{uid}/movs/{id}  → cada movimiento (gastos, ingresos, ventas, pagos)
+// Estructura en la nube:  users/{uid}/sync/estado → estado (deudas, sobres, metas, ajustes) y qué cambios ya incluye
+//                         users/{uid}/ops/{id}    → cambios recién hechos, hasta que se suman al estado
+//                         users/{uid}/movs/{id}   → cada movimiento (gastos, ingresos, ventas, pagos)
+//                         users/{uid}             → estado de las versiones hasta la 2.11 (solo se lee, para migrar)
 const FB_VER = '10.12.2';
 export const LS_STATE = 'libre-v2-state';
 export const LS_MOVS = 'libre-v2-movs';
@@ -63,36 +65,81 @@ export function readLocalData() {
   } catch (e) { return null; }
 }
 
-/* ---------- Backend nube ---------- */
-export async function cloudBackend(user) {
-  const { db, F } = await loadFirebase();
-  const sRef = F.doc(db, 'users', user.uid);
-  const mCol = F.collection(db, 'users', user.uid, 'movs');
+/* ---------- Backend nube ----------
+   Nadie sube el estado entero. Cada guardado es un documento con lo que cambió, en el mismo lote que su
+   movimiento (funciona sin internet). Con conexión, una transacción suma esos cambios al estado que haya en
+   la nube en ese momento y anota cuáles ya sumó, para no contarlos dos veces.
+   fold(estado, cambios) lo aporta la app: devuelve el estado con los cambios aplicados. */
+const KEEP = 400; // cuántos cambios ya sumados se recuerdan
+export async function cloudBackend(user, fold, inject) {
+  const { db, F } = inject || await loadFirebase();
+  const oldRef = F.doc(db, 'users', user.uid), sRef = F.doc(db, 'users', user.uid, 'sync', 'estado');
+  const oCol = F.collection(db, 'users', user.uid, 'ops'), mCol = F.collection(db, 'users', user.uid, 'movs');
+  const waiting = new Set(); // cambios propios que todavía no volvieron por la escucha
+  let poke = () => {};
   return {
     kind: 'cloud',
     user,
     start(onData, onError) {
-      let state, movs, gotS = false, gotM = false;
-      const emit = pending => { if (gotS && gotM) onData({ state, movs, pending }); };
-      const u1 = F.onSnapshot(sRef, { includeMetadataChanges: false }, snap => {
-        state = snap.exists() ? snap.data() : null; gotS = true; emit(snap.metadata.hasPendingWrites);
-      }, onError);
-      const u2 = F.onSnapshot(mCol, { includeMetadataChanges: false }, snap => {
-        movs = snap.docs.map(d => d.data()); gotM = true; emit(snap.metadata.hasPendingWrites);
-      }, onError);
-      return () => { u1(); u2(); };
+      const got = {}; // últimas fotos: s (estado), old (versión anterior), o (cambios), m (movimientos)
+      let timer = 0, busy = false, again = 0, off = false;
+      const fresh = () => ['s', 'old', 'o', 'm'].every(k => got[k] && !got[k].cache);
+      // Las cuatro escuchas avisan por separado: se juntan para no mostrar datos a medias
+      const emit = () => { clearTimeout(timer); timer = setTimeout(show, 30); };
+      const show = () => {
+        if (off || !['s', 'old', 'o', 'm'].every(k => got[k]) || waiting.size) return;
+        const done = new Set(got.s.data ? got.s.data.ops : []), base = got.s.data ? got.s.data.state : got.old.data;
+        const todo = got.o.list.filter(x => !done.has(x.id));
+        if (!base && !todo.length && !fresh()) return; // sin copia en el dispositivo y sin red: todavía no se sabe si hay datos
+        onData({ state: base || todo.length ? fold(base, todo) : null, movs: got.m.list, synced: fresh() });
+        if (fresh() && (got.o.list.some(x => !x.pend) || (!got.s.data && got.old.data))) sumar();
+      };
+      const sumar = async () => {
+        if (busy || off) return; busy = true;
+        const ready = got.o.list.filter(x => !x.pend).slice(0, KEEP);
+        try {
+          await F.runTransaction(db, async tx => {
+            const cur = await tx.get(sRef);
+            let state, done;
+            if (cur.exists()) ({ state, ops: done } = cur.data());
+            else { const o = await tx.get(oldRef); state = o.exists() ? o.data() : null; done = []; }
+            const todo = ready.filter(x => !done.includes(x.id));
+            if (todo.length || !cur.exists()) tx.set(sRef, { state: clean(fold(state, todo)), ops: done.concat(todo.map(x => x.id)).slice(-KEEP * 2), at: Date.now() });
+            ready.forEach(x => tx.delete(F.doc(oCol, x.id)));
+          });
+        } catch (e) { // sin conexión o hubo otro dispositivo a la vez: los cambios siguen guardados y se reintenta
+          console.warn('sync', e.code || e.message); clearTimeout(again); again = setTimeout(emit, 15000);
+        }
+        busy = false;
+      };
+      const meta = { includeMetadataChanges: true };
+      const one = k => [meta, d => { got[k] = { data: d.exists() ? d.data() : null, cache: d.metadata.fromCache }; emit(); }, onError];
+      const subs = [
+        F.onSnapshot(sRef, ...one('s')),
+        F.onSnapshot(oldRef, ...one('old')),
+        F.onSnapshot(oCol, meta, q => {
+          got.o = { cache: q.metadata.fromCache, list: q.docs.map(d => Object.assign({ pend: d.metadata.hasPendingWrites }, d.data())).sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1)) };
+          got.o.list.forEach(x => waiting.delete(x.id)); emit();
+        }, onError),
+        F.onSnapshot(mCol, meta, q => { got.m = { cache: q.metadata.fromCache, list: q.docs.map(d => d.data()) }; emit(); }, onError)
+      ];
+      poke = emit;
+      return () => { off = true; clearTimeout(timer); clearTimeout(again); subs.forEach(u => u()); };
     },
-    async write({ state, add = [], del = [] }) {
-      // Lotes de máx. 450 operaciones (límite de Firestore: 500)
-      const ops = [];
-      if (state) ops.push(b => b.set(sRef, clean(state)));
+    async write({ changes, add = [], del = [] }) {
+      const ts = Date.now(), id = ts.toString(36) + Math.random().toString(36).slice(2, 9);
+      // Lotes de máx. 450 operaciones (límite de Firestore: 500). El cambio de estado va en el primero, con su movimiento.
+      const ops = [b => b.set(F.doc(oCol, id), { id, ts, j: JSON.stringify(changes) })];
       add.forEach(m => ops.push(b => b.set(F.doc(mCol, m.id), clean(m))));
-      del.forEach(id => ops.push(b => b.delete(F.doc(mCol, id))));
+      del.forEach(x => ops.push(b => b.delete(F.doc(mCol, x))));
+      waiting.add(id);
+      const lots = [];
       for (let i = 0; i < ops.length; i += 450) {
         const b = F.writeBatch(db);
         ops.slice(i, i + 450).forEach(op => op(b));
-        await b.commit();
+        lots.push(b.commit());
       }
+      try { await Promise.all(lots); } catch (e) { waiting.delete(id); poke(); throw e; }
     }
   };
 }

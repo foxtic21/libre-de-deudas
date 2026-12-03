@@ -1,5 +1,8 @@
 # Datos personales: NUNCA se suben (el repo es público)
 mis-datos-iniciales.json
+*.pdf
+*.jpg
+*.jpeg
 libre-copia-*.json
 libre-de-deudas-*.json
 *.backup.json
