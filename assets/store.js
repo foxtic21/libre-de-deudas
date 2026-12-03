@@ -35,7 +35,15 @@ export async function watchAuth(cb) { const { auth, A } = await loadFirebase(); 
 export async function login(email, pass) { const { auth, A } = await loadFirebase(); return A.signInWithEmailAndPassword(auth, email, pass); }
 export async function signup(email, pass) { const { auth, A } = await loadFirebase(); return A.createUserWithEmailAndPassword(auth, email, pass); }
 export async function resetPass(email) { const { auth, A } = await loadFirebase(); return A.sendPasswordResetEmail(auth, email); }
-export async function logout() { const { auth, A } = await loadFirebase(); return A.signOut(auth); }
+// Cerrar sesión: primero se suben los cambios pendientes y al final se borra la copia guardada en este navegador,
+// para que tus datos no queden en un dispositivo prestado o compartido.
+export async function logout() {
+  const { auth, db, A, F } = await loadFirebase();
+  try { await Promise.race([F.waitForPendingWrites(db), new Promise(r => setTimeout(r, 4000))]); } catch (e) {}
+  await A.signOut(auth);
+  try { await F.terminate(db); await F.clearIndexedDbPersistence(db); } catch (e) { console.warn('cache', e.code || e.message); }
+  location.reload();
+}
 
 const clean = o => JSON.parse(JSON.stringify(o)); // Firestore no acepta undefined
 
@@ -80,7 +88,7 @@ export async function cloudBackend(user, fold, inject) {
   return {
     kind: 'cloud',
     user,
-    start(onData, onError) {
+    start(onData, onError, onStale) {
       const got = {}; // últimas fotos: s (estado), old (versión anterior), o (cambios), m (movimientos)
       let timer = 0, busy = false, again = 0, off = false;
       const fresh = () => ['s', 'old', 'o', 'm'].every(k => got[k] && !got[k].cache);
@@ -91,7 +99,7 @@ export async function cloudBackend(user, fold, inject) {
         const done = new Set(got.s.data ? got.s.data.ops : []), base = got.s.data ? got.s.data.state : got.old.data;
         const todo = got.o.list.filter(x => !done.has(x.id));
         if (!base && !todo.length && !fresh()) return; // sin copia en el dispositivo y sin red: todavía no se sabe si hay datos
-        onData({ state: base || todo.length ? fold(base, todo) : null, movs: got.m.list, synced: fresh() });
+        onData({ state: base || todo.length ? fold(base ? clean(base) : base, todo) : null, movs: got.m.list.slice(), synced: fresh() });
         if (fresh() && (got.o.list.some(x => !x.pend) || (!got.s.data && got.old.data))) sumar();
       };
       const sumar = async () => {
@@ -116,12 +124,20 @@ export async function cloudBackend(user, fold, inject) {
       const one = k => [meta, d => { got[k] = { data: d.exists() ? d.data() : null, cache: d.metadata.fromCache }; emit(); }, onError];
       const subs = [
         F.onSnapshot(sRef, ...one('s')),
-        F.onSnapshot(oldRef, ...one('old')),
+        F.onSnapshot(oldRef, meta, d => {
+          const data = d.exists() ? d.data() : null, j = JSON.stringify(data);
+          // El documento de las versiones hasta la 2.11 cambió después de migrar: hay un dispositivo sin actualizar
+          if (got.old && got.s && got.s.data && j !== got.old.j && onStale) onStale();
+          got.old = { data, cache: d.metadata.fromCache, j }; emit();
+        }, onError),
         F.onSnapshot(oCol, meta, q => {
           got.o = { cache: q.metadata.fromCache, list: q.docs.map(d => Object.assign({ pend: d.metadata.hasPendingWrites }, d.data())).sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1)) };
           got.o.list.forEach(x => waiting.delete(x.id)); emit();
         }, onError),
-        F.onSnapshot(mCol, meta, q => { got.m = { cache: q.metadata.fromCache, list: q.docs.map(d => d.data()) }; emit(); }, onError)
+        F.onSnapshot(mCol, meta, q => {
+          if (got.m && got.m.cache === q.metadata.fromCache && !q.docChanges().length) return; // solo cambió "pendiente de subir": nada que rehacer
+          got.m = { cache: q.metadata.fromCache, list: q.docs.map(d => d.data()) }; emit();
+        }, onError)
       ];
       poke = emit;
       return () => { off = true; clearTimeout(timer); clearTimeout(again); subs.forEach(u => u()); };
@@ -133,13 +149,15 @@ export async function cloudBackend(user, fold, inject) {
       add.forEach(m => ops.push(b => b.set(F.doc(mCol, m.id), clean(m))));
       del.forEach(x => ops.push(b => b.delete(F.doc(mCol, x))));
       waiting.add(id);
-      const lots = [];
-      for (let i = 0; i < ops.length; i += 450) {
-        const b = F.writeBatch(db);
-        ops.slice(i, i + 450).forEach(op => op(b));
-        lots.push(b.commit());
-      }
-      try { await Promise.all(lots); } catch (e) { waiting.delete(id); poke(); throw e; }
+      try {
+        const lots = [];
+        for (let i = 0; i < ops.length; i += 450) {
+          const b = F.writeBatch(db);
+          ops.slice(i, i + 450).forEach(op => op(b));
+          lots.push(b.commit());
+        }
+        await Promise.all(lots);
+      } catch (e) { waiting.delete(id); poke(); throw e; }
     }
   };
 }

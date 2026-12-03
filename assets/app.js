@@ -1,6 +1,6 @@
 // Libre · matá la deuda como en un juego, emprendé y desbloqueá tus viajes.
-import * as Store from './store.js?v=2.12.0';
-import * as Merge from './merge.js?v=2.12.0';
+import * as Store from './store.js?v=2.13.0';
+import * as Merge from './merge.js?v=2.13.0';
 
 /* =========================================================================
    Utilidades
@@ -217,10 +217,25 @@ function fromV1(d) {
   st.initialTotal = d.initialTotal || totalDebt(st);
   return { state: st, movs };
 }
-function importAny(o) {
-  if (o && o.app === 'libre' && o.state) return { state: normalize(o.state), movs: o.movs || [] };
-  if (o && o.loans && o.budget && o.settings) return fromV1(o);
-  throw new Error('formato');
+// Archivos importados: los textos libres (nombres, notas) pueden traer cualquier cosa porque se escapan al mostrarse;
+// todo lo demás (ids, colores, fechas, tipos) se limpia para que un archivo armado a propósito no pueda meter código.
+const FREE_TEXT = new Set(['name', 'note', 'cliente', 'prov', 'desc', 'entidad', 'nombre', 'contexto', 'why']);
+function cleanImport(o, k = '') {
+  if (typeof o === 'string') return FREE_TEXT.has(k) ? o.slice(0, 2000) : o.replace(/[^\w .,:;%+\-\/()@áéíóúñÁÉÍÓÚÑüÜ·→]/g, '').slice(0, 200);
+  if (Array.isArray(o)) return o.slice(0, 50000).map(x => cleanImport(x, k));
+  if (o && typeof o === 'object') return Object.fromEntries(Object.entries(o).filter(([kk]) => /^[\w-]{1,60}$/.test(kk) && kk !== '__proto__').map(([kk, v]) => [kk, cleanImport(v, kk)]));
+  return typeof o === 'number' && !isFinite(o) ? 0 : o;
+}
+function importAny(raw) {
+  const o = cleanImport(raw);
+  const r = o && o.app === 'libre' && o.state ? { state: normalize(o.state), movs: o.movs || [] } : o && o.loans && o.budget && o.settings ? fromV1(o) : null;
+  if (!r) throw new Error('formato');
+  const okDate = d => /^\d{4}-\d{2}-\d{2}$/.test(d || ''), list = x => Array.isArray(x);
+  if (!list(r.movs) || !['loans', 'cards', 'goals', 'budget', 'fijos', 'accounts', 'payables'].every(k => list(r.state[k]))) throw new Error('formato');
+  if (!r.state.loans.every(l => l.id && list(l.cuotas) && l.cuotas.every(c => okDate(c.d) && typeof c.a === 'number'))) throw new Error('préstamos');
+  if (!r.movs.every(m => m && typeof m.id === 'string' && m.id && okDate(m.date) && typeof m.amt === 'number' && typeof m.t === 'string')) throw new Error('movimientos');
+  if (new Set(r.movs.map(m => m.id)).size !== r.movs.length) throw new Error('movimientos repetidos');
+  return r;
 }
 
 /* =========================================================================
@@ -235,7 +250,7 @@ const movSig = ms => ms.map(stable).sort().join('|');
 const copy = o => JSON.parse(JSON.stringify(o));
 // Estado de la nube + cambios que todavía no se sumaron
 function fold(state, ops) {
-  const s = normalize(ops.reduce((st, x) => Merge.apply(st, JSON.parse(x.j)), normalize(state)));
+  const s = normalize(ops.reduce((st, x) => Merge.apply(st, JSON.parse(x.j)), normalize(state && copy(state))));
   snapDebt(s); return s;
 }
 function setSync(s) { const d = $('#syncDot'); if (d) d.className = 'sync ' + s; }
@@ -264,7 +279,7 @@ function onData({ state, movs, synced = true }) {
   const sig = stable(state) + '|' + movSig(movs || []);
   if (firstData || sig !== LAST) {
     firstData = false; LAST = sig;
-    S = normalize(state); M = movs || []; PREV = copy(S); SIM = null;
+    S = normalize(state); M = (movs || []).slice(); PREV = copy(S); SIM = null;
     if (!APP_ON) showApp(); else safeRender();
   }
   // Los logros se revisan recién con los datos al día de la nube, nunca con la copia guardada en el dispositivo
@@ -442,7 +457,7 @@ function simulate() {
   if (left() <= 0) return { fin: k0, months };
   const order = attackOrder().list.map(l => l.id);
   let k = k0;
-  for (let i = 0; i < 72; i++) {
+  for (let i = 0; i < 132; i++) {
     // Mes actual: el sueldo ya está comprometido; cuenta lo que hay en el cofre. Meses siguientes: el monto fijo del plan.
     let budget = i === 0 ? sum(loans, l => sum(l.cs.filter(c => ym(c.d) <= k), c => c.a)) + Math.max(0, S.funds.cofre) : debtBudget();
     let lump = 0, lumpTo = null;
@@ -540,9 +555,10 @@ function streak() {
 // (cuotas que vencen antes del próximo cobro + ataque mensual + aguinaldo si cae en este ciclo)
 function appliedMonth(k = curCycle()) {
   const a = cycleStart(k), b = cycleNext(k), st = S.settings;
-  const due = sum(S.loans, l => sum(l.cuotas.filter(c => c.d >= a && c.d < b), c => c.o));
+  const due = sum(S.loans, l => sum(l.cuotas.filter(c => c.d >= a && c.d < b && !(c.paid && c.pd && c.pd < a)), c => c.o));
   const lump = st.lump && st.lumpMes && cycleOf(st.lumpMes + '-20') === k ? st.lump : 0;
-  return { done: sum(M.filter(m => ['cuota', 'ataque', 'precancel', 'pagotc'].includes(m.t) && mCycle(m) === k), m => m.amt), target: due + st.ataqueMensual + lump };
+  const tc = sum(M.filter(m => m.t === 'pagotc' && mCycle(m) === k), m => m.amt) + sum(S.cards.filter(c => c.extracto > 0 && c.vence && c.vence >= a && c.vence < b), c => c.extracto);
+  return { done: sum(M.filter(m => ['cuota', 'ataque', 'precancel', 'pagotc'].includes(m.t) && mCycle(m) === k), m => m.amt), target: due + tc + st.ataqueMensual + lump };
 }
 function rings(k = ym(today())) {
   const ap = appliedMonth(), fact = factMonth(k), meta = S.settings.metaFacturacion;
@@ -632,7 +648,7 @@ function linkPay(m) {
 }
 function unlinkPay(m) {
   const p = m.payable && payable(m.payable); if (!p) return;
-  if (m.payNew) { S.payables = S.payables.filter(x => x.id !== p.id); return; }
+  if (m.payNew && !p.pagos.some(x => x.venta !== m.id)) { S.payables = S.payables.filter(x => x.id !== p.id); return; }
   p.pagos = p.pagos.filter(x => x.venta !== m.id);
   if (p.venta === m.id) p.venta = null;
 }
@@ -683,7 +699,7 @@ function revertMov(m) {
       if (!m.undo) toast('Movimiento de la versión anterior: el cronograma no se pudo revertir.');
       break;
     }
-    case 'pagotc': { const c = card(m.card); if (c) { c.saldo += m.prevSaldo != null ? Math.min(m.amt, Math.max(0, m.prevSaldo)) : m.amt; if (m.prevExtracto != null && m.amt >= m.prevExtracto) c.extracto += m.prevExtracto; } break; }
+    case 'pagotc': { const c = card(m.card); if (c) { c.saldo += m.prevSaldo != null ? Math.min(m.amt, Math.max(0, m.prevSaldo)) : m.amt; c.extracto += m.exPaid != null ? m.exPaid : m.prevExtracto != null && m.amt >= m.prevExtracto ? m.prevExtracto : 0; } break; }
   }
   SIM = null;
 }
@@ -789,6 +805,7 @@ function vHoy() {
   ${lt('Hoy', DIAS_L[d.getDay()] + ' ' + d.getDate() + ' de ' + MESES_L[d.getMonth()], `<button class="avatar" data-act="tab" data-tab="plan" aria-label="Plan y cuenta">${ini ? esc(ini) : sym('person')}</button>`)}
   ${setupCard()}
   ${cycleCard()}
+  ${nextCard()}
   ${nextCobroCard()}
   ${pagosSection()}
   <div class="qa">
@@ -830,7 +847,8 @@ function cycleData(k = curCycle()) {
   // Ingresos del ciclo: lo cobrado menos lo que mandaste a fondos (cofre, colchón, caja)
   const ins = M.filter(m => m.t === 'ingreso' && inK(m));
   const cobrado = sum(ins, m => m.amt - sum(Object.values(m.split || {})));
-  const estimado = !ins.length, income = estimado ? st.base : cobrado;
+  // Mientras no anotes el sueldo del ciclo se usa tu sueldo base; lo demás que hayas cobrado se suma
+  const estimado = !!st.base && !ins.some(m => m.tipo === 'sueldo'), income = (estimado ? st.base : 0) + cobrado;
   const fixedIds = new Set(S.budget.filter(b => b.fijo && b.id !== 'cuotas').map(b => b.id));
   // Fijos: lo gastado en sobres fijos (alquiler, servicios) + fijos del negocio y aportes
   const fijosDone = sum(M.filter(m => inK(m) && ((m.t === 'gasto' && m.ambito !== 'negocio' && fixedIds.has(m.cat)) || (m.fijo && (m.t === 'aporte' || m.ambito === 'negocio')))), m => m.amt);
@@ -849,7 +867,8 @@ function cycleData(k = curCycle()) {
 }
 function cycleCard() {
   if (!S.settings.base && !S.fijos.length && !M.length) return '';
-  const c = cycleData(), falta = c.saldo < 0, cofre = Math.max(0, S.funds.cofre), scale = Math.max(c.total, c.disp, 1);
+  // Con cuentas cargadas, lo que sobra o falta sale de la plata que de verdad hay en ellas (no de lo cobrado menos lo repartido a fondos)
+  const c = cycleData(), rf = realFree(c), saldo = rf ? rf.libre : c.saldo, falta = saldo < 0, cofre = Math.max(0, S.funds.cofre), scale = Math.max(c.total, rf ? 0 : c.disp, 1);
   const groups = [
     { id: 'fijo', name: 'Gastos fijos', done: c.fijosDone, pend: c.fijosPend, act: 'cobro' },
     { id: 'deuda', name: 'Cuotas y tarjeta', done: c.deudaDone, pend: c.deudaPend, act: 'cobro' },
@@ -858,7 +877,7 @@ function cycleCard() {
   // Barra: cada bloque es una parte de lo comprometido (ancho) y se llena con lo ya pagado o gastado;
   // la marca muestra hasta dónde llega lo que cobraste
   const seg = g => { const v = g.done + g.pend, pc = v / scale * 100; return v > 0 ? `<i class="sg" style="width:${pc.toFixed(2)}%;--c:var(--c-${g.id})" title="${g.name}: ${gs(g.done)} de ${gs(v)}"><u style="width:${clamp(g.done / v * 100, 0, 100).toFixed(1)}%"></u></i>` : ''; };
-  const libre = c.saldo > 0 ? `<i class="sg libre" style="width:${(c.saldo / scale * 100).toFixed(2)}%" title="Te sobra: ${gs(c.saldo)}"></i>` : '';
+  const libre = !rf && c.saldo > 0 ? `<i class="sg libre" style="width:${(c.saldo / scale * 100).toFixed(2)}%" title="Te sobra: ${gs(c.saldo)}"></i>` : '';
   const pendF = c.items.filter(x => x.grp === 'fijos'), pendD = c.items.filter(x => x.grp === 'deudas'), nF = S.fijos.filter(f => fijoCycle(f, c.k) === c.k).length;
   const perDay = c.daysLeft ? c.vivirLeft / c.daysLeft : c.vivirLeft;
   const note = {
@@ -871,20 +890,126 @@ function cycleCard() {
     return `<button class="cyrow" data-act="${g.act}"${g.tab ? ` data-tab="${g.tab}"` : ''}><i class="swt sg-${g.id}"></i><div class="tx">
       <div class="row between"><span class="t">${g.name}</span><span class="num">${gsK(g.done)} <small>de ${gsK(v)}</small></span></div>
       <small>${g.id === 'vivir' ? 'Gastado' : 'Pagado'} ${pc.toFixed(0)}% · ${note[g.id]}</small></div>${CHEV}</button>`; };
-  const sub = c.estimado ? `Todavía no anotaste tu cobro de este ciclo: uso tu sueldo base (${gs(c.income)}).`
+  const sub = rf ? `En tus cuentas hay ${gs(rf.cuentas)}. Te falta pagar ${gs(rf.pend)}, te quedan ${gs(rf.vivir)} para vivir${rf.iva ? ' y ' + gs(rf.iva) + ' son del IVA' : ''}.`
+    : c.estimado ? `Todavía no anotaste tu cobro de este ciclo: uso tu sueldo base (${gs(c.income)}).`
     : `Cobraste ${gs(c.income)}${c.cofreUsado ? ' + ' + gsK(c.cofreUsado) + ' del cofre' : ''} · comprometido ${gs(c.total)}.`;
-  const tip = falta ? (cofre >= -c.saldo ? `Con el cofre (${gsK(cofre)}) lo cubrís y te quedan ${gs(cofre + c.saldo)}.` : cofre ? `Usando el cofre (${gsK(cofre)}) todavía faltan ${gs(-c.saldo - cofre)}: recortá sobres o sumá ventas.` : 'Recortá sobres o sumá ventas para cubrirlo.')
+  const tip = rf ? (falta ? 'Recortá sobres o sumá una venta para cubrirlo, sin usar la tarjeta.' : saldo > 0 ? 'Eso es lo que de verdad te sobra.' : 'Cubrís el ciclo justo.')
+    : falta ? (cofre >= -c.saldo ? `Con el cofre (${gsK(cofre)}) lo cubrís y te quedan ${gs(cofre + c.saldo)}.` : cofre ? `Usando el cofre (${gsK(cofre)}) todavía faltan ${gs(-c.saldo - cofre)}: recortá sobres o sumá ventas.` : 'Recortá sobres o sumá ventas para cubrirlo.')
     : c.saldo > 0 ? 'Cubrís todo el ciclo. Lo que sobra va al cofre, no a gastos.' : 'Cubrís todo el ciclo justo.';
   return `<div class="card cycle">
     <div class="row between"><span class="cap">Tu ciclo · ${cycleLabel(c.k)}</span><span class="cap">Día ${c.day} de ${c.len}</span></div>
-    <div class="cy-h">${falta ? 'Te faltan para cubrir el ciclo' : c.saldo > 0 ? 'Te sobran en este ciclo' : 'Ciclo cubierto'}</div>
-    <div class="hero num ${falta ? 'neg' : c.saldo > 0 ? 'pos' : ''}">${vu(fmt(Math.abs(c.saldo)))}</div>
+    <div class="cy-h">${falta ? 'Te faltan para cubrir el ciclo' : saldo > 0 ? (rf ? 'Te queda libre después de cubrir el ciclo' : 'Te sobran en este ciclo') : 'Ciclo cubierto'}</div>
+    <div class="hero num ${falta ? 'neg' : saldo > 0 ? 'pos' : ''}">${vu(fmt(Math.abs(saldo)))}</div>
     <div class="segwrap"><div class="segbar meter" role="img" aria-label="${groups.map(g => g.name + ' ' + gs(g.done + g.pend)).join(', ')}${c.saldo > 0 ? ', sobra ' + gs(c.saldo) : ''}">${groups.map(seg).join('')}${libre}</div>
-      ${falta && c.disp > 0 ? `<span class="segtick ${c.disp / scale > .75 ? 'r' : c.disp / scale < .25 ? 'l' : ''}" style="left:${(c.disp / scale * 100).toFixed(2)}%"><em>${c.estimado ? 'hasta acá llega tu sueldo' : 'hasta acá llega lo que cobraste'}</em></span>` : ''}</div>
+      ${!rf && falta && c.disp > 0 ? `<span class="segtick ${c.disp / scale > .75 ? 'r' : c.disp / scale < .25 ? 'l' : ''}" style="left:${(c.disp / scale * 100).toFixed(2)}%"><em>${c.estimado ? 'hasta acá llega tu sueldo' : 'hasta acá llega lo que cobraste'}</em></span>` : ''}</div>
     <div class="cyrows">${groups.map(row).join('')}</div>
     <p class="cy-foot">${sub} ${tip}</p>
     ${c.estimado ? `<button class="btn sm p mt" style="--c:var(--green)" data-act="add" data-t="ingreso">${sym('arrowDown')}Anotar mi cobro</button>` : ''}
   </div>`;
+}
+/* ---------- Tu próximo paso: qué hacer ahora, con la plata que de verdad hay en tus cuentas ---------- */
+const acctsLoaded = () => S.accounts.filter(a => a.ini != null);
+// Lo que queda libre después de cubrir el ciclo: cuentas − lo que falta pagar − lo que queda para vivir − el IVA apartado
+function realFree(c = cycleData()) {
+  const as = acctsLoaded(); if (!as.length) return null;
+  const cuentas = sum(as, acctBal), pend = sum(c.items.filter(x => x.grp !== 'vivir'), x => x.a), iva = Math.max(0, S.funds.iva);
+  return { cuentas, pend, vivir: c.vivirLeft, iva, libre: cuentas - pend - c.vivirLeft - iva };
+}
+// Cofre, colchón, caja, IVA y metas dicen para qué es la plata (los aportes están en la cooperativa, no en tus cuentas)
+const fondosTotal = () => Math.max(0, S.funds.cofre) + Math.max(0, S.funds.iva) + sum(S.goals.filter(g => g.id !== 'aportes'), g => Math.max(0, g.saved));
+function nextSteps() {
+  const c = cycleData(), rf = realFree(c), t = today(), st = S.settings, out = [];
+  const add = (p, icon, color, tt, sub, cta, attrs) => out.push({ p, icon, color, t: tt, s: sub, cta, attrs });
+  const cuando = n => n === 0 ? 'hoy' : n === 1 ? 'mañana' : 'en ' + n + ' días';
+  const lt = st.lumpTarget && loan(st.lumpTarget), agui = st.lump > 0 && !st.lumpRecibido && !!st.lumpMes && st.lumpMes >= ym(t);
+  // 1) Lo vencido y lo que vence esta semana
+  c.items.filter(x => x.act !== 'sobre').forEach(x => {
+    const dd = daysBetween(t, x.d), at = `data-act="cobroPay" data-k="${x.act}" data-id="${x.id}" data-ck="${x.ck || ''}" data-ret="0"`;
+    if (dd < 0) add(0, 'bolt', 'red', `Pagá ${x.t}: venció hace ${-dd} ${dd === -1 ? 'día' : 'días'}`, `Son ${gs(x.a)}. Cada día de atraso suma intereses y puede quedar anotado como mora.`, 'Pagar', at);
+    else if (dd <= 7) add(1, 'clock', 'orange', `${x.t} vence ${cuando(dd)}`, `Tené listos ${gs(x.a)} para el ${dLabel(x.d)}.`, 'Pagar', at);
+  });
+  // 2) Cuotas que se debitan de una cuenta que hoy no alcanza (préstamo y cuenta de la misma entidad)
+  S.loans.forEach(l => {
+    const nc = nextCuota(l), ent = entOf(l).toLowerCase(); if (!nc || !ent) return;
+    if (lt && lt.id === l.id && agui && st.lump >= loanSaldo(l)) return; // este se cancela con el aguinaldo
+    const a = acctsLoaded().find(x => { const n = x.name.trim().toLowerCase(); return n && (ent.includes(n) || n.includes(ent)); }); if (!a) return;
+    const dd = daysBetween(t, nc.d), bal = acctBal(a); if (dd < 0 || dd > 35 || bal >= nc.a) return;
+    add(dd <= 7 ? 0 : 2, 'bank', 'orange', `Dejá ${gs(nc.a - bal)} más en ${a.name} antes del ${dLabel(nc.d)}`,
+      `La cuota ${nc.n} de ${l.name} es de ${gs(nc.a)} y esa cuenta hoy tiene ${gs(bal)}. Si se debita sola y no alcanza, entra en mora.`, 'Ver la cuenta', `data-act="acct" data-id="${a.id}"`);
+  });
+  // 3) Tarjeta: el extracto se paga completo
+  S.cards.filter(cd => cd.saldo > 0).forEach(cd => {
+    if (cd.extracto > 0 && cd.vence) {
+      if (daysBetween(t, cd.vence) > 7) add(2, 'creditcard', 'indigo', `Pagá el total del extracto de ${cd.name} antes del ${dLabel(cd.vence)}`,
+        `Son ${gs(cd.extracto)}. Si pagás solo el mínimo (${gs(cd.minimo)}), el resto genera intereses${cd.tan ? ' al ' + cd.tan + '% anual' : ''}.`, 'Pagar', `data-act="payCard" data-id="${cd.id}"`);
+    } else add(4, 'creditcard', 'indigo', `${cd.name}: debés ${gs(cd.saldo)}`, 'Cuando cierre el extracto, pagalo completo. Mientras tanto usá débito: cada compra con tarjeta vuelve en el próximo extracto.', 'Ver la tarjeta', 'data-act="tab" data-tab="batalla"');
+  });
+  // 4) Aguinaldo: con destino decidido antes de cobrarlo
+  if (agui && st.lumpMes <= addMonth(ym(t), 1)) {
+    const mes = MESES_L[+st.lumpMes.slice(5) - 1];
+    if (lt && loanSaldo(lt) > 0) {
+      const sl = loanSaldo(lt), sobra = st.lump - sl, cd = cardDebt();
+      add(st.lumpMes === ym(t) ? 1 : 3, 'gift', 'green', `Con el aguinaldo de ${mes}, cancelá ${lt.name}`,
+        sl <= st.lump ? `Las cuotas que faltan suman ${gs(sl)}: pedí al banco el saldo para cancelar hoy, que suele ser menos. Te libera ${gs(lt.cuota)} por mes${sobra > 0 && cd > 0 ? ' y con lo que sobre (' + gs(sobra) + ') bajás la tarjeta' : ''}.`
+          : `Faltan ${gs(sl)} y el aguinaldo es de ${gs(st.lump)}: adelantá cuotas desde la última con “Atacar”.`, 'Ver el préstamo', `data-act="loanDetail" data-id="${lt.id}"`);
+    } else add(3, 'gift', 'green', `Elegí a qué deuda va tu aguinaldo de ${mes}`, 'Decidilo antes de cobrarlo: la plata sin destino se gasta sola.', 'Elegir', 'data-act="settings"');
+  }
+  // 5) Ventas sin cobrar: plata tuya que todavía no entró
+  const rec = receivables();
+  if (rec.length) add(2, 'bag', 'indigo', `Cobrá ${gs(sum(rec, m => m.amt))} que te deben`, `${rec.length === 1 ? 'Una venta' : rec.length + ' ventas'} sin cobrar. Escribiles hoy: la plata que no entra no paga deudas.`, 'Ver ventas', 'data-act="tab" data-tab="negocio"');
+  if (rf) {
+    // 6) Lo que sobra o falta de verdad en este ciclo
+    const tgt = attackOrder().list.find(l => !(lt && lt.id === l.id && agui)), col = goal('colchon'), fCol = col && col.target ? Math.max(0, col.target - col.saved) : 0;
+    if (rf.libre < 0) add(1, 'envelope', 'red', `Te faltan ${gs(-rf.libre)} para cubrir este ciclo`,
+      `En tus cuentas hay ${gs(rf.cuentas)}; falta pagar ${gs(rf.pend)} y te quedan ${gs(rf.vivir)} de tus sobres para vivir. Recortá sobres o sumá una venta antes de tocar la tarjeta.`, 'Ver sobres', 'data-act="sobres"');
+    else if (rf.libre >= 50000 && totalDebt() > 0) add(3, 'flame', 'orange', `Tenés ${gs(rf.libre)} libres después de cubrir el ciclo`,
+      (agui && st.lumpMes === ym(t) ? 'Guardalos hasta cobrar el aguinaldo y decidí todo junto. ' : '') + (fCol > 0 ? `El orden que te protege: primero completar el colchón (faltan ${gs(fCol)}) y después atacar${tgt ? ' ' + tgt.name : ' la deuda'}.` : tgt ? `Con el colchón completo, lo que sobra va a ${tgt.name}: cada cuota que adelantás es una menos al final.` : 'Lo que sobra va a la deuda.'),
+      tgt ? 'Ver el préstamo' : 'Ver la batalla', tgt ? `data-act="loanDetail" data-id="${tgt.id}"` : 'data-act="tab" data-tab="batalla"');
+    // 7) Fondos que suman más que la plata que hay
+    const fd = fondosTotal();
+    if (fd > rf.cuentas + 1000) add(2, 'coins', 'yellow', `Tus fondos suman ${gs(fd)} y en tus cuentas hay ${gs(rf.cuentas)}`,
+      'El cofre, el colchón y la caja dicen para qué es tu plata: no pueden sumar más de lo que tenés. Cuadralos para que el plan trabaje con números reales.', 'Cuadrar fondos', 'data-act="fondos"');
+  }
+  return out.map((x, i) => [x, i]).sort((a, b) => a[0].p - b[0].p || a[1] - b[1]).map(x => x[0]);
+}
+function nextCard() {
+  const steps = nextSteps(); if (!steps.length) return '';
+  const x = steps[0];
+  return `<div class="card nstep">
+    <div class="row between"><span class="cap">Tu próximo paso</span>${steps.length > 1 ? `<span class="cap">1 de ${steps.length}</span>` : ''}</div>
+    <div class="ns-t">${esc(x.t)}</div>
+    <p class="hero-sub">${esc(x.s)}</p>
+    <div class="caps"><button class="btn soft" ${x.attrs}>${x.cta}</button>${steps.length > 1 ? `<button class="btn soft" data-act="next">Ver los ${steps.length} pasos</button>` : ''}</div>
+  </div>`;
+}
+function nextSheet() {
+  const steps = nextSteps();
+  openSheet(`${head('Qué hacer ahora')}
+    <p class="gf" style="margin:0 4px 12px">En orden de urgencia, con la plata que hay hoy en tus cuentas, tus vencimientos y tu plan.</p>
+    <div class="group ic">${steps.map((x, i) => `<button class="cell nsrow" ${x.attrs}><span class="ordn">${i + 1}</span><div class="tx"><div class="t">${esc(x.t)}</div><div class="s">${esc(x.s)}</div></div>${CHEV}</button>`).join('') || '<div class="cell"><div class="tx">Estás al día: no hay nada urgente.</div></div>'}</div>
+    <p class="gf">Son cuentas hechas con tus datos y tu plan; no es asesoramiento financiero. Si un número no coincide con tu banco, primero conciliá esa cuenta.</p>`);
+}
+// Cuadrar fondos: repartir la plata real de las cuentas entre cofre, colchón, caja e IVA
+function fondosSheet() {
+  const rf = realFree(), col = goal('colchon'), caja = goal('emprender');
+  openSheet(`${head('Cuadrar fondos', '<button class="link b" data-act="saveFondos">Guardar</button>', '<button class="link" data-act="close">Cancelar</button>')}
+    <div class="note">En tus cuentas hay <b>${gs(rf ? rf.cuentas : 0)}</b>. Anotá cuánto de esa plata es para cada cosa. Lo que no asignes queda para pagar el ciclo y vivir.</div>
+    <div class="group mt">${field('Cofre de ataque', money('fdCofre', Math.max(0, S.funds.cofre)))}${col ? field('Colchón de emergencia', money('fdCol', Math.max(0, col.saved))) : ''}${caja ? field('Caja del negocio', money('fdCaja', Math.max(0, caja.saved))) : ''}${field('Sobre IVA', money('fdIva', Math.max(0, S.funds.iva)))}</div>
+    <div class="note mt" id="fdInfo"></div>
+    <button class="btn p w mt2" data-act="saveFondos">Guardar</button>`);
+  fondosLive();
+}
+function fondosLive() {
+  const el = $('#fdInfo'); if (!el) return;
+  const rf = realFree(), c = rf ? rf.cuentas : 0, tot = sum(['fdCofre', 'fdCol', 'fdCaja', 'fdIva'], id => $('#' + id) ? parseN($('#' + id).value) : 0);
+  el.innerHTML = tot > c ? `<b class="neg">Asignaste ${gs(tot - c)} más de lo que hay en tus cuentas.</b>` : `Asignado ${gs(tot)} de ${gs(c)} · sin asignar <b>${gs(c - tot)}</b>`;
+}
+function saveFondos() {
+  const v = id => $('#' + id) ? parseN($('#' + id).value) : null, col = goal('colchon'), caja = goal('emprender');
+  S.funds.cofre = v('fdCofre') || 0; S.funds.iva = v('fdIva') || 0;
+  if (col && v('fdCol') != null) col.saved = v('fdCol');
+  if (caja && v('fdCaja') != null) caja.saved = v('fdCaja');
+  SIM = null; commit({ abs: true }); closeSheet(); render(); toast('Fondos cuadrados con tus cuentas');
 }
 // Los últimos 5 días antes de cobrar: planificar el ciclo que viene
 function nextCobroCard() {
@@ -901,7 +1026,8 @@ function pagosSection() {
   if (!items.length && !paid.length) return '';
   const row = x => { const dd = daysBetween(today(), x.d), col = dd < 0 ? 'red' : dd <= 5 ? 'orange' : 'label2';
     const txt = dd < 0 ? 'vencido hace ' + (-dd) + (dd === -1 ? ' día' : ' días') : dd === 0 ? 'vence hoy' : dd === 1 ? 'vence mañana' : 'vence el ' + dLabel(x.d);
-    return `<button class="cell pago" data-act="cobroPay" data-k="${x.act}" data-id="${x.id}" data-ck="${x.ck || ''}" data-ret="0">${icoBox(x.icon, x.color)}<div class="tx"><div class="t">${esc(x.t)}</div><div class="s" style="color:var(--${col})">${cap(txt)}</div></div>
+    const sinFecha = x.act === 'sobre'; // un sobre fijo no tiene vencimiento propio
+    return `<button class="cell pago" data-act="cobroPay" data-k="${x.act}" data-id="${x.id}" data-ck="${x.ck || ''}" data-ret="0">${icoBox(x.icon, x.color)}<div class="tx"><div class="t">${esc(x.t)}</div><div class="s" style="color:var(--${sinFecha ? 'label2' : col})">${sinFecha ? 'Sobre fijo de este ciclo' : cap(txt)}</div></div>
       <div class="v"><span class="num">${fmt(x.a)}</span><small class="payl">Pagar</small></div></button>`; };
   return sh('Falta pagar en este ciclo', '<button class="link" data-act="cobro">Ver plan</button>') +
     `<div class="group ic">${items.length ? items.slice(0, 5).map(row).join('') : `<div class="cell">${icoBox('check', 'green')}<div class="tx"><div class="t">Todo pagado</div><div class="s">No te queda nada por pagar hasta el ${dLabel(cycleNext(k))}</div></div></div>`}
@@ -1067,7 +1193,7 @@ function movRow(m) {
   if (m.origen && loan(m.origen)) bits.push('plata del préstamo');
   const showNote = m.note && m.note !== mm.title && !(m.fijo && fijo(m.fijo) && m.note === fijo(m.fijo).name) && !['cuota', 'ataque', 'precancel', 'pagotc'].includes(m.t);
   if (showNote) bits.push(esc(m.note));
-  if (m.ivaAmt) bits.push('IVA ' + m.iva + '%');
+  if (m.ivaAmt) bits.push('IVA ' + esc(m.iva) + '%');
   const sub = [pill, bits.join(' · ')].filter(Boolean).join(' ');
   const amt = m.t === 'cero' ? '' : (mm.sign < 0 ? '−' : mm.sign > 0 ? '+' : '') + fmt(m.amt);
   return `<button class="cell mov" data-act="movDetail" data-id="${m.id}">${icoBox(mm.icon, mm.color)}<div class="tx"><div class="t">${esc(title)}</div>
@@ -1163,7 +1289,7 @@ function roadmap() {
     if (m.cuotas) parts.push('cuotas ' + gsK(m.cuotas));
     if (m.tarjeta) parts.push('tarjeta ' + gsK(m.tarjeta));
     if (m.ataque) parts.push('ataque ' + gsK(m.ataque));
-    if (m.lump) parts.push(!m.lumpTo ? 'incluye aguinaldo ' + gsK(m.lump) : m.kills.includes(m.lumpTo) ? 'aguinaldo ' + gsK(m.lump) : 'aguinaldo ' + gsK(m.lump) + ' → precancela ' + m.lumpTo);
+    if (m.lump) parts.push(!m.lumpTo ? 'incluye aguinaldo ' + gsK(m.lump) : m.kills.includes(m.lumpTo) ? 'aguinaldo ' + gsK(m.lump) : 'aguinaldo ' + gsK(m.lump) + ' → precancela ' + esc(m.lumpTo));
     const cur = i === 0 && m.k === k0;
     return `<div class="cell road ${cur ? 'cur' : ''} ${m.left <= 0 ? 'free' : ''}">
       <div class="calb"><small>${y}</small><b>${cap(MESES[+mo - 1])}</b></div>
@@ -1585,7 +1711,7 @@ function vPlan() {
     ${cellLink('settings', 'gear', 'gray', 'Ingresos y ajustes del plan')}
     <button class="cell" data-act="account">${icoBox('cloud', 'blue')}<div class="tx"><div class="t">Cuenta y datos</div><div class="s"><span class="sync ${cloud ? 'ok' : 'local'}" id="syncDot"></span>${cloud ? esc(USER && USER.email) : 'Solo en este dispositivo'}</div></div>${CHEV}</button>
   </div>
-  <p class="gf center" style="margin-top:26px">Libre · v2.12.0</p>`;
+  <p class="gf center" style="margin-top:26px">Libre · v2.13.0</p>`;
 }
 
 /* =========================================================================
@@ -1779,7 +1905,7 @@ function saveAdd() {
     if (f && !prev) { m.fijo = f.id; m.ciclo = kf; if (!m.note) m.note = f.name; }
     applyMov(m); addXP(5);
     if (m.ambito === 'personal') {
-      const b = S.budget.find(x => x.id === m.cat), spent = monthSpent(m.cat, ym(date)) + amt;
+      const b = S.budget.find(x => x.id === m.cat), spent = monthSpent(m.cat, m.ciclo || cycleOf(date)) + amt;
       msg = b && b.amt ? (spent > b.amt ? `Te pasaste del sobre ${b.name} por ${gs(spent - b.amt)}` : `Quedan ${gs(b.amt - spent)} en ${b.name}`) : 'Gasto guardado';
       // Coach: aviso de gasto hormiga
       if (amt <= hormigaMax() && ym(date) === ym(today())) {
@@ -1837,11 +1963,11 @@ function diaCero() {
 function movDetail(id) {
   const m = M.find(x => x.id === id); if (!m) return;
   const mm = movMeta(m), rows = [['Fecha', dLabel(m.date)]];
-  if (m.t === 'gasto') { rows.push(['Tipo', m.ambito === 'negocio' ? 'Negocio' : 'Personal'], ['Pagado con', MEDIO_L[m.medio] || '—']); if (m.ivaAmt) rows.push(['IVA ' + m.iva + '%', gs(m.ivaAmt)]); }
+  if (m.t === 'gasto') { rows.push(['Tipo', m.ambito === 'negocio' ? 'Negocio' : 'Personal'], ['Pagado con', MEDIO_L[m.medio] || '—']); if (m.ivaAmt) rows.push(['IVA ' + esc(m.iva) + '%', gs(m.ivaAmt)]); }
   if (m.t === 'ingreso') Object.entries(m.split || {}).forEach(([k, v]) => rows.push([fundName(k), gs(v)]));
   if (m.t === 'venta') {
     if (m.costo) rows.push(['Costo del producto', '− ' + gs(m.costo)]);
-    rows.push(['IVA venta ' + (m.iva === 'ex' ? 'exento' : m.iva + '%'), gs(m.ivaAmt)]);
+    rows.push(['IVA venta ' + (m.iva === 'ex' ? 'exento' : esc(m.iva) + '%'), gs(m.ivaAmt)]);
     if (m.ivaCosto) rows.push(['IVA compra (crédito)', '− ' + gs(m.ivaCosto)]);
     rows.push(['IVA a pagar', gs((m.ivaAmt || 0) - (m.ivaCosto || 0))], ['Ganancia real', gs(ganancia(m))], ['Al cofre', gs(m.toCofre)], ['A la caja', gs(m.toEmp)]);
     if (m.costo) rows.push({ proveedor: [m.provPaid === false ? 'A pagar al proveedor' : 'Pagado al proveedor', gs(m.costo)], caja: ['Costo recuperado', gs(m.costo) + ' → caja'] }[m.costoA] || ['Costo recuperado', gs(m.costo) + ' → vos']);
@@ -1887,6 +2013,8 @@ function movDetail(id) {
 }
 function delMov(id) {
   const m = M.find(x => x.id === id); if (!m) return;
+  if (['ataque', 'precancel'].includes(m.t) && M.some(x => x.id !== m.id && x.loan === m.loan && ['cuota', 'ataque', 'precancel'].includes(x.t) && (x.ts || 0) > (m.ts || 0)))
+    return toast('Primero borrá los pagos más nuevos de este préstamo: se deshacen en orden');
   revertMov(m); M = M.filter(x => x.id !== id);
   commit({ del: [id] }); closeSheet(); toast('Movimiento eliminado'); render();
 }
@@ -1894,11 +2022,13 @@ function delMov(id) {
 /* =========================================================================
    Hojas: préstamos y tarjetas
    ========================================================================= */
-const bossHead = (l, sub) => `<div class="center" style="padding:4px 0 14px"><span class="ico xl" style="--c:var(--${l.color});margin:0 auto">${sym('bank')}</span><div style="font-weight:600;margin-top:10px">${esc(l.name)}</div><small>${entOf(l) ? esc(entOf(l)) + ' · ' : ''}${sub}</small></div>`;
+const bossHead = (l, sub) => `<div class="lhead">${entOf(l) ? `<span class="cap">${esc(entOf(l))}</span>` : ''}<div class="lname">${esc(l.name)}</div><small>${sub}</small></div>`;
 function payCuotaSheet(id) {
   const l = loan(id), c = nextCuota(l); if (!c) return;
-  openSheet(`${head('Pagar cuota')}${bossHead(l, 'Cuota ' + c.n + ' · vence ' + dLabel(c.d))}
+  const rest = l.cuotas.filter(x => !x.paid).length - 1, late = daysBetween(c.d, today());
+  openSheet(`${head('Pagar cuota')}${bossHead(l, 'Cuota ' + c.n + ' · ' + (late > 0 ? 'venció el ' : 'vence el ') + dLabel(c.d))}
     <div class="group">${field('Monto pagado', money('sAmt', c.a))}</div>
+    <p class="gf">${rest > 0 ? `Después de este pago te quedan ${rest} ${rest === 1 ? 'cuota' : 'cuotas'}: ${gs(loanSaldo(l) - c.a)}.` : 'Con este pago terminás el préstamo.'} Si el banco te cobró otro monto, corregilo acá.</p>
     ${acctPicker('sCta')}${origPicker('sOrig')}
     <button class="btn p w mt2" style="--c:var(--green)" data-act="doPayCuota" data-id="${l.id}">Confirmar pago</button>`);
 }
@@ -1958,23 +2088,49 @@ function doPrecancel(id) {
   checkAch(); commit({ add: [m] }); render(); verifySheet(m.id);
 }
 function loanDetail(id) {
-  const l = loan(id), s = loanSaldo(l), dead = s <= 0;
+  const l = loan(id); if (!l) return closeSheet();
+  const s = loanSaldo(l), tot = loanTotal(l), dead = s <= 0, nc = nextCuota(l), rest = l.cuotas.filter(c => !c.paid).length;
+  const fm = dead ? null : loanFreeMonth(l.id), late = nc ? daysBetween(nc.d, today()) : 0, en = nc ? -late : 0;
+  const payOf = c => M.find(m => m.t === 'cuota' && m.loan === l.id && m.n === c.n);
+  const sub = dead ? (l.precancel ? `Lo precancelaste el ${dLabel(l.precancel.fecha)} y te ahorraste <b>${gs(l.precancel.ahorro)}</b>.` : 'Lo terminaste de pagar.')
+    : late > 0 ? `<b class="neg">La cuota ${nc.n} venció hace ${late} ${late === 1 ? 'día' : 'días'}.</b>`
+    : `Próxima: cuota ${nc.n}, el <b>${dLabel(nc.d)}</b>${en === 0 ? ' (hoy)' : en <= 10 ? ` · en ${en} ${en === 1 ? 'día' : 'días'}` : ''}.`;
+  // Cronograma: pagadas con su fecha y cuenta, la próxima marcada y el resto por venir
+  const row = c => {
+    const p = c.paid ? payOf(c) : null, isNext = !!nc && c.n === nc.n;
+    const st = c.paid ? (c.pc ? 'Precancelada' : c.adel ? 'Adelantada' : 'Pagada') + (c.pd ? ' el ' + dLabel(c.pd) : '') + (p && p.cuenta ? ' · ' + esc(acctName(p.cuenta)) : '')
+      : (isNext && late > 0 ? 'Venció el ' : 'Vence el ') + dLabel(c.d);
+    return `<button class="cell cuo ${c.paid ? 'paid' : ''}" ${c.paid ? 'disabled' : `data-act="editCuota" data-id="${l.id}" data-n="${c.n}"`}>
+      <span class="tdot ${c.paid ? 'ok' : isNext ? 'next' : ''}">${c.paid ? '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 12.5 4.3 4.3 8.7-9.3"/></svg>' : ''}</span>
+      <div class="tx"><div class="t">Cuota ${c.n}${isNext ? ` <span class="pill" style="--c:var(--${late > 0 ? 'red' : 'orange'})">${late > 0 ? 'Vencida' : 'Próxima'}</span>` : ''}</div><div class="s">${st}</div></div>
+      <div class="v num">${fmt(c.paid ? (p ? p.amt : c.o) : c.a)}${!c.paid && c.a !== c.o ? `<small>era ${gsK(c.o)}</small>` : ''}</div>${c.paid ? '' : CHEV}</button>`;
+  };
   openSheet(`${head(esc(l.name), `<button class="link" data-act="editLoan" data-id="${l.id}">Editar</button>`)}
-    <div class="center" style="padding:4px 0 14px"><span class="ico xl" style="--c:var(--${dead ? 'gray' : l.color});margin:0 auto">${sym(dead ? 'check' : 'bank')}</span>${big(fmt(s) + '<span class="u">Gs</span>')}<small>${dead ? 'Derrotado' : 'vida restante'}</small></div>
+    <div class="card herocard">
+      <div class="row between">${entOf(l) ? `<span class="cap">${esc(entOf(l))}</span>` : `<button class="eyebrow add" data-act="editLoan" data-id="${l.id}">${sym('plus')}A quién le debés</button>`}<span class="cap">${dead ? 'Derrotado' : rest + (rest === 1 ? ' cuota' : ' cuotas')}</span></div>
+      <div class="cy-h">${dead ? 'Ya no debés nada' : 'Te falta pagar'}</div>
+      <div class="hero num">${vu(fmt(s))}</div>
+      <p class="hero-sub">${sub}</p>
+      ${tot ? `<div style="margin-top:16px">${bar(s / tot * 100, 'hpbar')}</div>
+      <div class="row between barcap"><span>Pagaste ${gsK(tot - s)} de ${gsK(tot)}</span><span>${dead ? 'terminado' : 'queda el ' + (s / tot * 100).toFixed(0) + '%'}</span></div>` : ''}
+      ${dead ? '' : `<div class="stats">
+        <div><div class="k">Próxima cuota</div><div class="n">${fmt(nc.a)}</div></div>
+        <div><div class="k">Última cuota</div><div class="n">${mShort(ym(lastDate(l)))}</div></div>
+        <div><div class="k">Cae con tu plan</div><div class="n ${fm && fm < ym(lastDate(l)) ? 'pos' : ''}">${mShort(fm)}</div></div>
+      </div>`}
+    </div>
+    ${dead ? '' : `<button class="btn p w mt" style="--c:var(--green)" data-act="payCuota" data-id="${l.id}">Pagar cuota ${nc.n}</button>
+      <div class="caps" style="margin-top:10px"><button class="btn soft" data-act="attack" data-id="${l.id}">Atacar</button><button class="btn soft" data-act="precancel" data-id="${l.id}">Precancelar</button></div>`}
+    <div class="gh">Cronograma</div>
+    <div class="group ic">${l.cuotas.map(row).join('')}</div>
+    ${dead ? '' : '<p class="gf">Tocá una cuota pendiente para corregir su monto o su fecha con los datos del banco.</p>'}
+    <div class="gh">Datos del préstamo</div>
     <div class="group">
       <button class="cell" data-act="editLoan" data-id="${l.id}"><div class="tx s2">Entidad</div><div class="v">${entOf(l) ? esc(entOf(l)) : '<span style="color:var(--blue)">Agregar</span>'}</div>${CHEV}</button>
-      <div class="cell"><div class="tx s2">Cuota</div><div class="v num">${gs(l.cuota)}</div></div>
-      ${dead ? '' : `<div class="cell"><div class="tx s2">Cae según la hoja de ruta</div><div class="v">${ymLabel(loanFreeMonth(l.id))}</div></div>`}
-      <div class="cell"><div class="tx s2">Cuotas que faltan</div><div class="v">${l.cuotas.filter(c => !c.paid).length} de ${l.cuotas.length}</div></div>
-      <div class="cell"><div class="tx s2">Termina</div><div class="v">${dLabel(lastDate(l))}</div></div>
-      <div class="cell"><div class="tx s2">TAE</div><div class="v">${l.tae ? esc(l.tae) + '%' : '<span class="s2">sin dato</span>'}</div></div>
+      <div class="cell"><div class="tx s2">Cuota del plan</div><div class="v num">${gs(l.cuota)}</div></div>
+      <button class="cell" data-act="editLoan" data-id="${l.id}"><div class="tx s2">TAE</div><div class="v">${l.tae ? esc(l.tae) + '%' : '<span style="color:var(--blue)">Agregar</span>'}</div>${CHEV}</button>
     </div>
-    ${dead ? '' : `<button class="btn p w mt" style="--c:var(--green)" data-act="payCuota" data-id="${l.id}">Pagar cuota ${nextCuota(l).n}</button>
-      <div class="btns mt"><button class="btn plain" data-act="attack" data-id="${l.id}">${sym('flame')}Atacar</button><button class="btn plain" data-act="precancel" data-id="${l.id}">${sym('bolt')}Precancelar</button></div>`}
     ${fondoCard(l)}
-    <div class="gh">Cronograma · tocá una cuota para corregirla</div>
-    <div class="group">${l.cuotas.map(c => `<button class="cell" ${c.paid ? 'disabled' : `data-act="editCuota" data-id="${l.id}" data-n="${c.n}"`}><div class="tx"><div class="t" style="${c.paid ? 'color:var(--label2);text-decoration:line-through' : ''}">Cuota ${c.n}</div><div class="s">${dLabel(c.d)}${c.paid ? (c.pc ? ' · precancelada' : c.adel ? ' · adelantada' : ' · pagada') : ''}</div></div>
-      <div class="v num" style="${c.paid ? 'color:var(--label2)' : ''}">${gs(c.paid ? c.o : c.a)}${!c.paid && c.a !== c.o ? `<small>era ${gsK(c.o)}</small>` : ''}</div></button>`).join('')}</div>
     <button class="btn w mt2" style="--c:var(--red)" data-act="delLoan" data-id="${l.id}">Eliminar deuda</button>
     <p class="gf center">Solo si la cargaste por error. Para pagarla usá Pagar, Atacar o Precancelar.</p>`);
 }
@@ -2114,7 +2270,7 @@ function saveCard(id) {
   const v = { name: $('#cN').value.trim() || 'Tarjeta', entidad: $('#cEnt').value.trim(), saldo: parseN($('#cS').value), linea: parseN($('#cL').value), tan: $('#cT').value.trim(), extracto: parseN($('#cE').value), minimo: parseN($('#cM').value), vence: $('#cV').value };
   if (id) Object.assign(card(id), v);
   else { S.cards.push(Object.assign({ id: uid() }, v)); S.initialTotal += v.saldo; addXP(10); }
-  commit({ abs: true }); closeSheet(); render(); toast(id ? 'Tarjeta actualizada' : 'Tarjeta agregada');
+  commit({ abs: !!id }); closeSheet(); render(); toast(id ? 'Tarjeta actualizada' : 'Tarjeta agregada');
 }
 function delCard(id) { const c = card(id); S.initialTotal = Math.max(0, S.initialTotal - Math.max(0, c.saldo)); S.cards = S.cards.filter(x => x.id !== id); commit(); closeSheet(); render(); }
 function payCardSheet(id) {
@@ -2130,7 +2286,8 @@ function doPayCard(id) {
   const m = { id: uid(), ts: Date.now(), date: today(), amt, t: 'pagotc', card: c.id, note: c.name, prevSaldo: c.saldo, prevExtracto: c.extracto, cuenta: pickedAcct('sCta'), origen: pickedOrig('sOrig') };
   c.saldo = Math.max(0, c.saldo - amt); SIM = null;
   const full = amt >= c.extracto; M.push(m); addXP(full ? 40 : 10); checkin();
-  if (full) { c.extracto = 0; unlock('tc'); toast('Extracto pagado completo'); } else toast('Pagaste menos que el total: habrá intereses sobre ' + gs(c.extracto - amt));
+  m.exPaid = Math.min(amt, c.extracto); c.extracto -= m.exPaid;
+  if (full) { unlock('tc'); toast('Extracto pagado completo'); } else toast('Pagaste menos que el total: habrá intereses sobre ' + gs(c.extracto));
   checkAch(); commit({ add: [m] }); render(); verifySheet(m.id);
 }
 
@@ -2247,7 +2404,7 @@ function cobroItems(k = curCycle()) {
   });
   S.loans.forEach(l => l.cuotas.forEach(c => {
     if (c.paid || c.d >= w.next) return;
-    const agui = S.settings.lumpTarget === l.id && !S.settings.lumpRecibido && S.settings.lumpMes && ym(c.d) >= S.settings.lumpMes;
+    const agui = S.settings.lumpTarget === l.id && !S.settings.lumpRecibido && S.settings.lumpMes && ym(c.d) >= S.settings.lumpMes && ym(today()) <= S.settings.lumpMes && S.settings.lump >= loanSaldo(l);
     if (!agui) items.push({ prio: 1, d: c.d, t: l.name, s: (entOf(l) ? esc(entOf(l)) + ' · ' : '') + 'Cuota ' + c.n + ' · vence ' + dLabel(c.d), a: c.a, act: 'payCuota', id: l.id, icon: 'bank', color: l.color, grp: 'deudas' });
   }));
   S.cards.forEach(c => { if (c.extracto > 0 && c.vence && c.vence < w.next) items.push({ prio: 1, d: c.vence, t: c.name, s: (entOf(c) ? esc(entOf(c)) + ' · ' : '') + 'Total del extracto · vence ' + dLabel(c.vence), a: c.extracto, act: 'payCard', id: c.id, icon: 'creditcard', color: 'indigo', grp: 'deudas' }); });
@@ -2572,6 +2729,7 @@ function concLive() {
 }
 function doConc(id) {
   const a = acct(id), v = parseN($('#cnA').value);
+  if (!$('#cnA').value.trim()) return toast('Escribí el saldo que muestra tu banco (si es cero, poné 0)');
   if (a.ini == null) {
     const prev = acctAll(id), net = sum(prev, x => x.d), mode = ($('#cnM') || {}).value || 'cero';
     if (prev.length && mode === 'match') {
@@ -2703,6 +2861,7 @@ function saveMovEdit(id) {
   const canAmt = AMT_EDIT.includes(m.t);
   if (canAmt) {
     const amt = parseN($('#emA').value); if (!amt) return toast('Ingresá el monto');
+    if (m.t === 'ingreso' && sum(Object.values(m.split || {})) > amt) return toast('Ya repartiste más que ese monto: borrá el ingreso y cargalo de nuevo');
     revertMov(m);
     m.amt = amt;
     if (m.t === 'transf') m.fee = parseN(($('#emF') || {}).value);
@@ -2812,7 +2971,10 @@ function saveBudget(id) {
   }
   commit(); closeSheet(); render(); toast('Sobre guardado');
 }
-function delBudget(id) { S.budget = S.budget.filter(b => b.id !== id); commit(); closeSheet(); render(); }
+function delBudget(id) {
+  if (S.fijos.some(f => f.cat === id) || M.some(m => m.t === 'gasto' && m.cat === id)) return toast('Este sobre tiene gastos anotados: dejalo en 0 en vez de borrarlo');
+  S.budget = S.budget.filter(b => b.id !== id); commit(); closeSheet(); render();
+}
 function goalSheet(id) {
   const g = goal(id), locked = goalLocked(g), pc = g.target ? g.saved / g.target * 100 : 0;
   let info = '';
@@ -2841,6 +3003,7 @@ function goalSheet(id) {
 }
 function goalMove(id, dir) {
   const amt = parseN($('#gAmt').value); if (!amt) return toast('Ingresá un monto');
+  if (dir !== 'in' && amt > goal(id).saved) return toast('Ahí solo hay ' + gs(goal(id).saved));
   const m = { id: uid(), ts: Date.now(), date: today(), amt, t: dir === 'in' ? 'aporte' : 'retiro', goal: id };
   applyMov(m); M.push(m); if (dir === 'in') addXP(5); checkin(); checkAch(); commit({ add: [m] }); closeSheet(); render();
   toast(dir === 'in' ? '+' + gs(amt) + ' a ' + goal(id).name : 'Retiraste ' + gs(amt));
@@ -2879,6 +3042,8 @@ function moveSheet(from = 'cofre', to = 'colchon') {
 function doMove() {
   const from = $('#mvF').value, to = $('#mvT').value, amt = parseN($('#mvA').value);
   if (!amt || from === to) return toast('Elegí fondos distintos y un monto');
+  const hay = from === 'cofre' || from === 'iva' ? S.funds[from] : (goal(from) || {}).saved || 0;
+  if (amt > hay) return toast('En ' + fundName(from) + ' solo hay ' + gs(hay));
   const m = { id: uid(), ts: Date.now(), date: today(), amt, t: 'mover', from, to };
   applyMov(m); M.push(m); checkin(); checkAch(); commit({ add: [m] }); closeSheet(); render(); toast('Movido ' + gs(amt));
 }
@@ -2920,7 +3085,7 @@ function saveSettings() {
   st.lumpTarget = $('#stLumpT').value; st.diaCobro = clamp(n('stDia'), 0, 31);
   st.metaFacturacion = n('stMeta'); st.pctVenta = clamp(n('stPct'), 0, 100); st.ivaAuto = $('#stIva').checked; st.viajesAntes = $('#stViajes').checked;
   S.profile.nombre = $('#stName').value.trim(); S.profile.contexto = $('#stCtx').value.trim();
-  SIM = null; commit(); closeSheet(); render(); toast('Plan recalculado: libre en ' + ymLabel(projection()));
+  SIM = null; commit({ abs: true }); closeSheet(); render(); toast('Plan recalculado: libre en ' + ymLabel(projection()));
 }
 function setTheme(v) {
   lsSet('libre-theme', v);
@@ -3021,8 +3186,17 @@ function exportData() {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'libre-copia-' + today() + '.json';
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
+let IMPORT = null; // copia leída, a la espera de tu confirmación
+function importSheet() {
+  const r = IMPORT; if (!r) return;
+  openSheet(`${head('Importar copia', '', '<button class="link" data-act="account">Atrás</button>')}
+    <div class="note">Esto <b>reemplaza todo</b> lo que tenés ahora (${M.length} movimientos, ${S.loans.length} préstamos) por lo que trae el archivo (${r.movs.length} movimientos, ${r.state.loans.length} préstamos). No se puede deshacer.</div>
+    <button class="btn w mt2" data-act="export">Descargar primero una copia de lo actual</button>
+    <button class="btn p w mt" style="--c:var(--red)" data-act="importGo">Reemplazar todo</button>`);
+}
 function readFile(inp, cb) {
   const f = inp.files && inp.files[0]; if (!f) return;
+  if (f.size > 8e6) { inp.value = ''; return toast('El archivo es demasiado grande para ser una copia de Libre'); }
   const r = new FileReader();
   r.onload = () => { try { cb(importAny(JSON.parse(r.result))); } catch (e) { console.error(e); toast('Archivo inválido'); } inp.value = ''; };
   r.readAsText(f);
@@ -3041,6 +3215,7 @@ const AUTH_MSG = {
 /* ---------- Bloqueo con Face ID / huella (WebAuthn del dispositivo) ----------
    La llave queda en el chip seguro del celular; la app solo guarda su id en este navegador. */
 const LOCK_KEY = 'libre-lock';
+const SIN_RED_SALIR = 'Sin internet: cerrá sesión cuando vuelva la conexión, así no se pierde nada sin subir';
 const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const rnd = n => crypto.getRandomValues(new Uint8Array(n));
@@ -3104,7 +3279,7 @@ function authShell(inner) {
 function showLogin(msg = '') {
   const cloud = Store.cloudConfigured();
   authShell(`<h1>Libre</h1><p class="tag">Matá la deuda. Construí tu negocio.<br>Desbloqueá tus viajes.</p>
-    ${cloud ? `<form id="loginForm" onsubmit="return false">
+    ${cloud ? `<form id="loginForm">
       <div class="group">
         ${field('Email', '<input id="lEmail" type="email" autocomplete="username" placeholder="tu@email.com" inputmode="email" autocapitalize="off">')}
         ${field('Contraseña', '<input id="lPass" type="password" autocomplete="current-password" placeholder="Requerida">')}
@@ -3149,7 +3324,8 @@ async function startCloud(user) {
   stopData(); USER = user; showSplash();
   try {
     BK = await Store.cloudBackend(user, fold);
-    STOP = BK.start(onData, err => { console.error(err); setSync('error'); toast('Error de la nube: ' + (err.code || err.message)); });
+    STOP = BK.start(onData, err => { console.error(err); setSync('error'); toast('Error de la nube: ' + (err.code || err.message)); },
+      () => toast('Otro dispositivo tiene una versión vieja de Libre: cerrala ahí del todo y volvé a abrirla'));
   } catch (e) { console.error(e); showLogin('No se pudo conectar con la nube.'); }
 }
 async function boot() {
@@ -3234,18 +3410,20 @@ const ACT = {
     f(d.id, d.ck || undefined);
     RETURN_TO = d.ret === '0' ? null : 'cobro'; // desde Hoy vuelve a Hoy; desde el plan vuelve al plan
   },
-  unlock: () => tryUnlock(), lockLogout: async () => { hideLock(); if (BK && BK.kind === 'cloud') await Store.logout(); },
+  unlock: () => tryUnlock(), lockLogout: async () => { if (BK && BK.kind === 'cloud') { if (!navigator.onLine) return toast(SIN_RED_SALIR); hideLock(); await Store.logout(); } else hideLock(); },
   moveFund: d => moveSheet(d.from, d.to), doMove: () => doMove(),
   settings: () => settingsSheet(), saveSettings: () => saveSettings(), theme: d => setTheme(d.v),
   account: () => accountSheet(), rules: () => rulesSheet(), prompt: () => promptSheet(), copyPrompt: () => copyPrompt(),
   export: () => exportData(),
+  next: () => nextSheet(), fondos: () => fondosSheet(), saveFondos: () => saveFondos(),
+  importGo: (d, el) => { if (!armed(el) || !IMPORT) return; const r = IMPORT; IMPORT = null; replaceAll(r.state, r.movs); closeSheet(); render(true); toast('Copia importada'); },
   uploadLocal: (d, el) => { if (!armed(el)) return; const l = Store.readLocalData(); if (l) { replaceAll(l.state, l.movs); closeSheet(); render(); toast('Datos subidos a la nube'); } },
   resetAll: (d, el) => { if (!armed(el)) return; replaceAll(blankState(), []); closeSheet(); render(true); toast('Todo borrado'); },
   achInfo: d => { const a = ACH.find(x => x[0] === d.id); toast(a[2] + ': ' + a[3] + (S.ach[a[0]] ? ' · logrado el ' + dLabel(S.ach[a[0]]) : ' · bloqueado')); },
   login: () => doAuth('login'), forgot: () => doAuth('forgot'),
   useLocal: () => { lsSet('libre-mode', 'local'); startLocal(); },
   goCloud: () => { lsDel('libre-mode'); location.reload(); },
-  logout: async () => { closeSheet(); if (BK && BK.kind === 'cloud') { await Store.logout(); } },
+  logout: async () => { if (BK && BK.kind === 'cloud') { if (!navigator.onLine) return toast(SIN_RED_SALIR); closeSheet(); showSplash(); await Store.logout(); } },
   resetPass: async () => { try { await Store.resetPass(USER.email); toast('Te enviamos un email para cambiar la contraseña'); } catch (e) { toast('No se pudo enviar el email'); } },
   obBlank: () => { replaceAll(blankState(), []); showApp(); },
   obLocal: () => { const l = Store.readLocalData(); if (l) { replaceAll(l.state, l.movs); showApp(); toast('Datos subidos'); } },
@@ -3258,7 +3436,7 @@ const CHG = {
     else { lsDel(LOCK_KEY); toast('Bloqueo desactivado en este dispositivo'); }
   },
   task: el => { S.tasks[el.dataset.id] = el.checked; addXP(el.checked ? 25 : -25); checkAch(); commit(); render(); },
-  importFile: el => readFile(el, r => { replaceAll(r.state, r.movs); closeSheet(); render(true); toast('Copia importada'); }),
+  importFile: el => readFile(el, r => { IMPORT = r; importSheet(); }),
   obImport: el => readFile(el, r => { replaceAll(r.state, r.movs); showApp(); toast('Datos importados · ¡a jugar!'); confetti(); })
 };
 document.addEventListener('click', e => {
@@ -3269,6 +3447,7 @@ document.addEventListener('click', e => {
   // Después de pagar algo desde el plan de cobro, volver al plan
   if (ret === 'cobro' && ['doFijoPay', 'doPayCuota', 'doPayCard', 'doPayProv', 'saveFijo'].includes(el.dataset.act)) setTimeout(() => { if (!sheetOpen()) cobroSheet(); }, 450);
 });
+document.addEventListener('submit', e => e.preventDefault()); // ningún formulario se envía: todo se maneja acá
 document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); if (el && CHG[el.dataset.change]) CHG[el.dataset.change](el, e); });
 document.addEventListener('input', e => {
   const t = e.target;
@@ -3276,6 +3455,7 @@ document.addEventListener('input', e => {
   if (t.closest && t.closest('#sheet') && $('#fAmt')) addLive(e);
   if (t.id === 'cnA') concLive();
   if (t.id === 'cpA') cobroLive();
+  if (t.id && t.id.indexOf('fd') === 0) fondosLive();
 });
 // Gráfico de la deuda: cruz + tooltip con mouse, dedo o teclado
 document.addEventListener('pointermove', dchartPointer, { passive: true });

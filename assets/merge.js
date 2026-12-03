@@ -4,7 +4,7 @@
 // Cambio: { o: operación, p: camino, v: valor }. En el camino, "@x" es el elemento de una lista con clave x.
 
 // Saldos que suben y bajan: se suman entre dispositivos. El resto de los valores se reemplaza.
-const SUMA = /^(xp|initialTotal|funds\/[^/]+|cards\/@[^/]+\/(saldo|extracto)|goals\/@[^/]+\/saved)$/;
+const SUMA = /^(xp|initialTotal|baseCuotas|funds\/[^/]+|cards\/@[^/]+\/(saldo|extracto)|goals\/@[^/]+\/saved)$/;
 // Se recalcula a partir de los demás datos: no hace falta sincronizarlo
 const DERIVADO = new Set(['hist']);
 
