@@ -1,6 +1,6 @@
 // Libre · matá la deuda como en un juego, emprendé y desbloqueá tus viajes.
-import * as Store from './store.js?v=2.13.0';
-import * as Merge from './merge.js?v=2.13.0';
+import * as Store from './store.js?v=2.14.0';
+import * as Merge from './merge.js?v=2.14.0';
 
 /* =========================================================================
    Utilidades
@@ -294,6 +294,8 @@ const card = id => S.cards.find(c => c.id === id);
 const goal = id => S.goals.find(g => g.id === id);
 const loanSaldo = l => sum(l.cuotas.filter(c => !c.paid), c => c.a);
 const loanTotal = l => sum(l.cuotas, c => c.o);
+// Compras con una tarjeta en un ciclo de cobro (para el tope)
+const tcSpent = (id, k = curCycle()) => sum(M.filter(m => m.t === 'gasto' && m.medio === 'tc' && m.card === id && mCycle(m) === k), m => m.amt);
 const cardDebt = (s = S) => sum(s.cards, c => Math.max(0, c.saldo));
 const totalDebt = (s = S) => sum(s.loans, loanSaldo) + cardDebt(s);
 const activeLoans = () => S.loans.filter(l => loanSaldo(l) > 0);
@@ -492,7 +494,10 @@ function simulate() {
   return { fin: k, months, never: true };
 }
 // Sin plan: solo pagar las cuotas según el cronograma del banco
-function noPlanEnd() { const e = S.loans.reduce((m, l) => { const d = lastDate(l); return d && d > m ? d : m; }, ''); return e ? ym(e) : ym(today()); }
+function noPlanEnd() {
+  const e = S.loans.reduce((m, l) => { const d = lastDate(l); return d && d > m ? d : m; }, ''), k = e ? ym(e) : ym(today());
+  return cardDebt() > 0 && projection() > k ? projection() : k;
+}
 let SIM = null;
 const sim = () => SIM || (SIM = simulate());
 const projection = () => sim().fin;
@@ -860,9 +865,10 @@ function cycleData(k = curCycle()) {
   const vivirDone = sum(vars, b => monthSpent(b.id, k)), vivirLeft = sum(vars, b => Math.max(0, b.amt - monthSpent(b.id, k)));
   // Gastos del negocio pagados con plata personal (no de la caja ni con tarjeta) y que no son fijos
   const otros = sum(M.filter(m => inK(m) && m.t === 'gasto' && m.ambito === 'negocio' && m.medio === 'debito' && !m.fijo), m => m.amt);
-  const total = fijosDone + fijosPend + deudaDone + deudaPend + vivirDone + vivirLeft + otros, disp = income + cofreUsado;
+  const negPend = sum(items.filter(x => x.grp === 'neg'), x => x.a); // proveedores que vencen antes del próximo cobro
+  const total = fijosDone + fijosPend + deudaDone + deudaPend + vivirDone + vivirLeft + otros + negPend, disp = income + cofreUsado;
   const len = cycleLen(k);
-  return { k, w, items, income, estimado, cofreUsado, disp, fijosDone, fijosPend, deudaDone, deudaPend, vivirDone, vivirLeft, vivirBud: sum(vars, b => b.amt), otros, total, saldo: disp - total,
+  return { k, w, items, income, estimado, cofreUsado, disp, fijosDone, fijosPend, deudaDone, deudaPend, vivirDone, vivirLeft, vivirBud: sum(vars, b => b.amt), otros, negPend, total, saldo: disp - total,
     len, day: clamp(daysBetween(w.pay, today()) + 1, 1, len), daysLeft: Math.max(0, daysBetween(today(), w.next)) };
 }
 function cycleCard() {
@@ -873,7 +879,7 @@ function cycleCard() {
     { id: 'fijo', name: 'Gastos fijos', done: c.fijosDone, pend: c.fijosPend, act: 'cobro' },
     { id: 'deuda', name: 'Cuotas y tarjeta', done: c.deudaDone, pend: c.deudaPend, act: 'cobro' },
     { id: 'vivir', name: 'Para vivir', done: c.vivirDone, pend: c.vivirLeft, act: 'sobres' }
-  ].concat(c.otros ? [{ id: 'neg', name: 'Negocio, de tu bolsillo', done: c.otros, pend: 0, act: 'tab', tab: 'negocio' }] : []);
+  ].concat(c.otros || c.negPend ? [{ id: 'neg', name: c.negPend ? 'Negocio y proveedores' : 'Negocio, de tu bolsillo', done: c.otros, pend: c.negPend, act: 'tab', tab: 'negocio' }] : []);
   // Barra: cada bloque es una parte de lo comprometido (ancho) y se llena con lo ya pagado o gastado;
   // la marca muestra hasta dónde llega lo que cobraste
   const seg = g => { const v = g.done + g.pend, pc = v / scale * 100; return v > 0 ? `<i class="sg" style="width:${pc.toFixed(2)}%;--c:var(--c-${g.id})" title="${g.name}: ${gs(g.done)} de ${gs(v)}"><u style="width:${clamp(g.done / v * 100, 0, 100).toFixed(1)}%"></u></i>` : ''; };
@@ -884,7 +890,7 @@ function cycleCard() {
     fijo: pendF.length ? 'Falta: ' + pendF.slice(0, 2).map(x => esc(x.t) + ' ' + gsK(x.a)).join(', ') + (pendF.length > 2 ? ' y ' + (pendF.length - 2) + ' más' : '') : nF ? 'Todos pagados' : 'Cargá tus gastos fijos en Plan',
     deuda: pendD.length ? 'Falta: ' + pendD.slice(0, 2).map(x => esc(x.t) + ' ' + gsK(x.a)).join(', ') + (pendD.length > 2 ? ' y ' + (pendD.length - 2) + ' más' : '') : 'Nada pendiente hasta el próximo cobro',
     vivir: c.vivirDone > c.vivirBud ? 'Te pasaste de tus sobres por ' + gs(c.vivirDone - c.vivirBud) : 'Te quedan ' + gs(c.vivirLeft) + ' · ' + gsK(perDay) + ' por día',
-    neg: 'Gastos del negocio que pagaste con tu plata'
+    neg: c.negPend ? 'Falta pagar a proveedores ' + gs(c.negPend) : 'Gastos del negocio que pagaste con tu plata'
   };
   const row = g => { const v = g.done + g.pend, pc = v ? g.done / v * 100 : 0;
     return `<button class="cyrow" data-act="${g.act}"${g.tab ? ` data-tab="${g.tab}"` : ''}><i class="swt sg-${g.id}"></i><div class="tx">
@@ -942,7 +948,12 @@ function nextSteps() {
     if (cd.extracto > 0 && cd.vence) {
       if (daysBetween(t, cd.vence) > 7) add(2, 'creditcard', 'indigo', `Pagá el total del extracto de ${cd.name} antes del ${dLabel(cd.vence)}`,
         `Son ${gs(cd.extracto)}. Si pagás solo el mínimo (${gs(cd.minimo)}), el resto genera intereses${cd.tan ? ' al ' + cd.tan + '% anual' : ''}.`, 'Pagar', `data-act="payCard" data-id="${cd.id}"`);
-    } else add(4, 'creditcard', 'indigo', `${cd.name}: debés ${gs(cd.saldo)}`, 'Cuando cierre el extracto, pagalo completo. Mientras tanto usá débito: cada compra con tarjeta vuelve en el próximo extracto.', 'Ver la tarjeta', 'data-act="tab" data-tab="batalla"');
+    } else {
+      const sp = tcSpent(cd.id), over = cd.tope > 0 && sp > cd.tope;
+      add(over ? 1 : 4, 'creditcard', 'indigo', over ? `Te pasaste del tope de ${cd.name} por ${gs(sp - cd.tope)}` : `${cd.name}: debés ${gs(cd.saldo)}`,
+        (cd.tope ? `En este ciclo compraste ${gs(sp)} con tarjeta, de un tope de ${gs(cd.tope)}. ` : 'Ponele un tope por ciclo para usarla sin que la deuda crezca. ') + 'Cuando cierre el extracto, pagalo completo: así no pagás intereses.',
+        cd.tope ? 'Ver la tarjeta' : 'Poner un tope', cd.tope ? 'data-act="tab" data-tab="batalla"' : `data-act="editCard" data-id="${cd.id}"`);
+    }
   });
   // 4) Aguinaldo: con destino decidido antes de cobrarlo
   if (agui && st.lumpMes <= addMonth(ym(t), 1)) {
@@ -1273,7 +1284,8 @@ function cardBoss(c) {
     <div class="row between" style="margin-top:16px;align-items:baseline"><span class="hpn">${vu(fmt(c.saldo))}</span><small>línea ${gsK(c.linea)}</small></div>
     <div style="margin-top:8px">${bar(used, 'hpbar')}</div>
     ${c.extracto > 0 ? `<p class="boss-note">Extracto de <b>${gs(c.extracto)}</b>${c.vence ? ', vence el <b>' + dLabel(c.vence) + '</b>' : ''}. Pagá el total: con el mínimo (${gs(c.minimo)}) te cobran intereses sobre el resto.</p>` : ''}
-    <div class="caps"><button class="btn soft" data-act="payCard" data-id="${c.id}">Pagar tarjeta</button><button class="btn soft" data-act="editCard" data-id="${c.id}">Actualizar datos</button></div>
+    ${c.tope ? (() => { const sp = tcSpent(c.id), left = c.tope - sp; return `<p class="boss-note">Compras de este ciclo: <b>${gs(sp)}</b> de tu tope de ${gs(c.tope)}. ${left >= 0 ? 'Te quedan ' + gs(left) + '.' : '<b class="neg">Te pasaste por ' + gs(-left) + '.</b>'}</p>`; })() : ''}
+    <div class="caps"><button class="btn soft" data-act="payCard" data-id="${c.id}">Pagar tarjeta</button><button class="btn soft" data-act="editCard" data-id="${c.id}">${c.tope ? 'Actualizar datos' : 'Datos y tope'}</button></div>
   </div>`;
 }
 function roadmap() {
@@ -1711,7 +1723,7 @@ function vPlan() {
     ${cellLink('settings', 'gear', 'gray', 'Ingresos y ajustes del plan')}
     <button class="cell" data-act="account">${icoBox('cloud', 'blue')}<div class="tx"><div class="t">Cuenta y datos</div><div class="s"><span class="sync ${cloud ? 'ok' : 'local'}" id="syncDot"></span>${cloud ? esc(USER && USER.email) : 'Solo en este dispositivo'}</div></div>${CHEV}</button>
   </div>
-  <p class="gf center" style="margin-top:26px">Libre · v2.13.0</p>`;
+  <p class="gf center" style="margin-top:26px">Libre · v2.14.0</p>`;
 }
 
 /* =========================================================================
@@ -1913,6 +1925,9 @@ function saveAdd() {
         if (n >= 3) msg += ` · Hormiga n.º ${n} del mes: ya van ${gsK(tot)}`;
       }
     } else msg = 'Gasto del negocio guardado';
+    // Tope de la tarjeta: avisa cuánto llevás en el ciclo
+    const tcd = m.medio === 'tc' ? card(m.card) : null;
+    if (tcd && tcd.tope) { const sp = tcSpent(tcd.id, m.ciclo || cycleOf(date)) + amt; msg = sp > tcd.tope ? `Te pasaste del tope de la tarjeta por ${gs(sp - tcd.tope)}` : `Con tarjeta en este ciclo: ${gs(sp)} de ${gs(tcd.tope)}`; }
   } else if (REG.t === 'ingreso') {
     m.tipo = REG.tipo; const split = {}; let tot = 0;
     $$('#sheet [data-split]').forEach(i => { const v = parseN(i.value); if (v) { split[i.id.slice(3)] = v; tot += v; } });
@@ -1931,7 +1946,7 @@ function saveAdd() {
     if (REG.costoA === 'proveedor' && costo) {
       let pv = REG.pay !== 'new' ? payable(REG.pay) : null, isNew = false;
       if (!pv) {
-        const name = (($('#fProv') || {}).value || '').trim();
+        const name = (($('#fProv') || {}).value || '').trim() || 'Proveedor';
         if (name) { pv = { id: uid(), prov: name, desc: note || m.cliente || 'Compra', amt: costo, iva: m.ivaC, date, venc: '', venta: null, pagos: [] }; S.payables.push(pv); isNew = true; }
       }
       if (pv) Object.assign(m, { payable: pv.id, prov: pv.prov, payNew: isNew, provPaid: REG.cob === 'si' && REG.provPaid === 'si', payAmt: isNew ? costo : Math.min(costo, payPend(pv)) });
@@ -2255,6 +2270,7 @@ function cardForm(id) {
       ${field('Nombre', `<input id="cN" placeholder="Ej: Mastercard" value="${esc(c ? c.name : '')}">`)}
       ${field('Deuda total actual', money('cS', c ? c.saldo : ''))}
       ${field('Línea de crédito', money('cL', c ? c.linea : ''))}
+      ${field('Tope de compras por ciclo', money('cTope', c ? c.tope : '', 'Opcional'))}
       ${field('TAN %', `<input id="cT" inputmode="decimal" placeholder="Ej: 17,85" value="${esc(c ? c.tan : '')}">`)}
     </div>
     <div class="gh">Último extracto</div>
@@ -2267,7 +2283,7 @@ function cardForm(id) {
     ${c ? `<button class="btn w mt2" style="--c:var(--red)" data-act="delCard" data-id="${c.id}">Eliminar tarjeta</button>` : ''}`);
 }
 function saveCard(id) {
-  const v = { name: $('#cN').value.trim() || 'Tarjeta', entidad: $('#cEnt').value.trim(), saldo: parseN($('#cS').value), linea: parseN($('#cL').value), tan: $('#cT').value.trim(), extracto: parseN($('#cE').value), minimo: parseN($('#cM').value), vence: $('#cV').value };
+  const v = { name: $('#cN').value.trim() || 'Tarjeta', entidad: $('#cEnt').value.trim(), saldo: parseN($('#cS').value), linea: parseN($('#cL').value), tope: parseN($('#cTope').value), tan: $('#cT').value.trim(), extracto: parseN($('#cE').value), minimo: parseN($('#cM').value), vence: $('#cV').value };
   if (id) Object.assign(card(id), v);
   else { S.cards.push(Object.assign({ id: uid() }, v)); S.initialTotal += v.saldo; addXP(10); }
   commit({ abs: !!id }); closeSheet(); render(); toast(id ? 'Tarjeta actualizada' : 'Tarjeta agregada');
@@ -3079,13 +3095,18 @@ function settingsSheet() {
     <div class="seg">${segBtns('theme', 'theme', [['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']], theme)}</div>`);
 }
 function saveSettings() {
-  const st = S.settings, n = id => parseN($('#' + id).value);
+  const st = S.settings, n = id => parseN($('#' + id).value), dc0 = dcDay();
   st.base = n('stBase'); st.extra = n('stExtra'); S.baseCuotas = n('stCuotas'); st.ataqueMensual = n('stAtq');
   st.lump = n('stLump'); st.lumpMes = $('#stLumpMes').value; st.lumpRecibido = $('#stLumpOk').checked;
   st.lumpTarget = $('#stLumpT').value; st.diaCobro = clamp(n('stDia'), 0, 31);
   st.metaFacturacion = n('stMeta'); st.pctVenta = clamp(n('stPct'), 0, 100); st.ivaAuto = $('#stIva').checked; st.viajesAntes = $('#stViajes').checked;
   S.profile.nombre = $('#stName').value.trim(); S.profile.contexto = $('#stCtx').value.trim();
-  SIM = null; commit({ abs: true }); closeSheet(); render(); toast('Plan recalculado: libre en ' + ymLabel(projection()));
+  const moved = [];
+  if (dcDay() !== dc0) {
+    const due0 = (k, dia) => dueDate((dia || 1) >= dc0 ? k : addMonth(k, 1), dia); // vencimiento según el día de cobro anterior
+    M.forEach(m => { if (!m.ciclo) return; const f = m.fijo && fijo(m.fijo), nk = cycleOf(f ? due0(m.ciclo, f.dia) : m.date); if (nk !== m.ciclo) { m.ciclo = nk; moved.push(m); } });
+  }
+  SIM = null; commit({ abs: true, add: moved }); closeSheet(); render(); toast('Plan recalculado: libre en ' + ymLabel(projection()));
 }
 function setTheme(v) {
   lsSet('libre-theme', v);
