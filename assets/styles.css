@@ -740,3 +740,6 @@ body.locked .side,body.locked .topbar{visibility:hidden}
   .suser{justify-content:flex-start;padding:8px}
   .suser .tx{display:block}
 }
+/* origen de un gasto: cuentas y tarjetas de crédito en un solo selector, separadas por un rótulo */
+.srcs .srcl{flex-basis:100%;font-size:12px;font-weight:600;color:var(--label2);margin-top:8px}
+.srcs .srcl:first-child{margin-top:0}

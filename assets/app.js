@@ -1,6 +1,6 @@
 // Libre · matá la deuda como en un juego, emprendé y desbloqueá tus viajes.
-import * as Store from './store.js?v=3.0.0';
-import * as Merge from './merge.js?v=3.0.0';
+import * as Store from './store.js?v=3.1.0';
+import * as Merge from './merge.js?v=3.1.0';
 
 /* =========================================================================
    Utilidades
@@ -131,7 +131,7 @@ const BUDGET_META = {
   afuera: { color: 'orange', tipo: 'deseo', sym: 'fork' }, combustible: { color: 'purple', tipo: 'nec', sym: 'car' }, padel: { color: 'mint', tipo: 'deseo', sym: 'tennis' },
   personal: { color: 'pink', tipo: 'nec', sym: 'heart' }, digital: { color: 'cyan', tipo: 'deseo', sym: 'phone' }, otros: { color: 'gray', tipo: 'nec', sym: 'ellipsis' }
 };
-const GOAL_META = { colchon: { sym: 'shield', color: 'teal' }, emprender: { sym: 'briefcase', color: 'indigo' }, inversion: { sym: 'chart', color: 'purple' }, aportes: { sym: 'coins', color: 'green' }, rio: { sym: 'sun', color: 'green' }, bariloche: { sym: 'mountain', color: 'blue' }, bsas: { sym: 'building', color: 'cyan' } };
+const GOAL_META = { colchon: { sym: 'shield', color: 'teal' }, emprender: { sym: 'briefcase', color: 'indigo' }, inversion: { sym: 'chart', color: 'purple' }, aportes: { sym: 'coins', color: 'green' }, aguinaldo2: { sym: 'gift', color: 'green' }, rio: { sym: 'sun', color: 'green' }, bariloche: { sym: 'mountain', color: 'blue' }, bsas: { sym: 'building', color: 'cyan' } };
 function SERVICIOS() { return { id: 'servicios', name: 'Servicios (luz, agua, internet, celular)', amt: 0, fijo: true, why: 'ANDE, agua, internet y plan de celular. Se pagan el día de cobro, junto con el alquiler: cortar la luz o el celular sale más caro.' }; }
 const DEFAULT_BUDGET = () => [
   { id: 'alquiler', name: 'Vivienda / alquiler', amt: 0, fijo: true, why: 'Tu techo. Se paga primero, el día que cobrás. Zona sana: menos del 30% del ingreso.' },
@@ -176,6 +176,8 @@ function normalize(raw) {
   if (!s.budget.some(b => b.id === 'servicios')) { const i = s.budget.findIndex(b => b.id === 'alquiler'); s.budget.splice(i + 1, 0, SERVICIOS()); }
   s.fijos = s.fijos || []; // gastos fijos: { id, name, amt, dia, prio (1–3), amb, cat, cuenta, iva, sym, color }
   s.budget.forEach(b => { const d = BUDGET_META[b.id] || {}; b.color = b.color || d.color || 'gray'; b.tipo = b.tipo || d.tipo || 'nec'; b.sym = b.sym || d.sym || 'tag'; });
+  // Comida afuera viene con sectores de fábrica; se cambian en el sobre
+  s.budget.forEach(b => { if (b.id === 'afuera' && b.subs === undefined) b.subs = ['Desayuno', 'Almuerzo', 'Cena']; });
   s.goals = s.goals || [];
   DEFAULT_GOALS().forEach((g, i) => { if (!s.goals.find(x => x.id === g.id)) s.goals.splice(Math.min(i, s.goals.length), 0, g); });
   s.goals.forEach(g => { const d = GOAL_META[g.id] || {}; g.sym = g.sym || d.sym || 'star'; g.color = g.color || d.color || 'blue'; });
@@ -361,6 +363,50 @@ function acctPicker(id, label = 'Pagado desde', cur = acctDefault()) {
     `<button class="chip ${a.id === cur ? 'on' : ''}" data-act="pick" data-target="${id}" data-v="${a.id}" style="--c:var(--${a.color})"><span class="chip-ic">${sym(acctIcon(a))}</span>${esc(a.name)}</button>`).join('')}<button class="chip ${cur ? '' : 'on'}" data-act="pick" data-target="${id}" data-v="" style="--c:var(--gray)"><span class="chip-ic">${sym('minus')}</span>Ninguna</button></div>`;
 }
 const pickedAcct = id => { const e = $('#' + id), v = e ? e.value : ''; if (v) lsSet('libre-acct', v); return v; };
+// De dónde sale un gasto: de una cuenta (la plata sale ahora) o de una tarjeta de crédito (se paga después).
+// Van en un solo selector, separadas y con su tipo a la vista, para no confundir la cuenta con la tarjeta del mismo banco.
+const srcOf = m => m.medio === 'tc' ? 'c:' + (m.card || '') : m.cuenta ? 'a:' + m.cuenta : m.medio === 'efectivo' ? 'e' : '';
+const acctTag = a => a.name + (a.kind && a.kind !== 'banco' ? '' : ' · débito');
+function srcLabel(m) {
+  if (m.medio === 'tc') { const c = card(m.card) || S.cards[0]; return (c ? c.name : 'Tarjeta') + ' · crédito'; }
+  const a = m.cuenta && acct(m.cuenta);
+  return a ? acctTag(a) : MEDIO_L[m.medio] || 'Sin cuenta';
+}
+function srcChips(cur, attrs) {
+  const chip = (v, label, icon, color) => `<button class="chip ${v === cur ? 'on' : ''}" ${attrs} data-v="${v}" style="--c:var(--${color})"><span class="chip-ic">${sym(icon)}</span>${esc(label)}</button>`;
+  return `<div class="chips srcs"><span class="srcl">Cuenta o efectivo · la plata sale ahora</span>
+    ${S.accounts.map(a => chip('a:' + a.id, acctTag(a), acctIcon(a), a.color)).join('')}${S.accounts.some(a => a.kind === 'efectivo') ? '' : chip('e', 'Efectivo', 'banknote', 'green')}${chip('', 'Sin cuenta', 'minus', 'gray')}
+    ${S.cards.length ? `<span class="srcl">Tarjeta de crédito · se paga después</span>${S.cards.map(c => chip('c:' + c.id, c.name + ' · crédito', 'creditcard', 'indigo')).join('')}` : ''}</div>`;
+}
+// Aplica el origen elegido a un gasto (o al formulario de registro)
+function setSrc(m, v) {
+  if (v[0] === 'c') { m.medio = 'tc'; m.card = v.slice(2); return; }
+  const a = v[0] === 'a' ? acct(v.slice(2)) : null, neg = (m.ambito || m.amb) === 'negocio';
+  m.medio = neg ? (m.medio === 'caja' ? 'caja' : 'debito') : (a && a.kind === 'efectivo') || v === 'e' ? 'efectivo' : 'debito';
+  m.cuenta = a ? a.id : '';
+}
+function srcNote(m) {
+  if (m.medio === 'tc') { const c = card(m.card) || S.cards[0];
+    return c ? `Va a la tarjeta <b>${esc(c.name)}</b>${entOf(c) ? ' de ' + esc(entOf(c)) : ''}: sube lo que debés en la tarjeta y no toca tus cuentas.` : 'No tenés tarjetas cargadas: agregala en Batalla.'; }
+  const a = m.cuenta && acct(m.cuenta);
+  return a ? `Sale de <b>${esc(a.name)}</b>: baja el saldo de esa cuenta.` : 'Sin cuenta: no mueve el saldo de ninguna cuenta.';
+}
+// Sectores de un sobre (ej.: desayuno, almuerzo y cena dentro de comida): para ver en qué se va la plata
+const subsOf = id => { const b = S.budget.find(x => x.id === id); return b && b.subs ? b.subs : []; };
+function guessSub(cat) {
+  const ss = subsOf(cat), d = new Date(), h = d.getHours() + d.getMinutes() / 60, pick = re => ss.find(s => re.test(s)) || '';
+  return h < 10.5 ? pick(/desayun/i) : h >= 11 && h < 16 ? pick(/almuerz/i) : h >= 19 ? pick(/cena/i) : '';
+}
+function subBreak(b, k) {
+  const ss = subsOf(b.id); if (!ss.length) return '';
+  const ms = M.filter(m => m.t === 'gasto' && m.ambito !== 'negocio' && m.cat === b.id && mCycle(m) === k), tot = sum(ms, m => m.amt);
+  if (!tot) return `<div class="gh">Por sector</div><div class="card"><p class="s2" style="font-size:15px">Todavía no hay gastos en este ciclo. Al anotar uno, elegí el sector: ${ss.map(s => esc(s.toLowerCase())).join(', ')}.</p></div>`;
+  const rows = ss.concat(['']).map(s => { const xs = ms.filter(m => s ? m.sub === s : !ss.includes(m.sub)); return { s, n: xs.length, a: sum(xs, m => m.amt) }; }).filter(r => r.n).sort((a, b) => b.a - a.a);
+  const top = rows[0];
+  return `<div class="gh">Por sector · este ciclo</div><div class="group">${rows.map(r => `<div class="cell"><div class="tx"><div class="row between"><span class="t">${r.s ? esc(r.s) : 'Sin sector'}</span><span class="num" style="font-size:15px;flex:none">${gsK(r.a)} <span class="s2">${(r.a / tot * 100).toFixed(0)}%</span></span></div>
+      <div style="margin-top:7px">${bar(r.a / tot * 100, '', `var(--${b.color})`)}</div><div class="s" style="margin-top:5px">${r.n} ${r.n === 1 ? 'vez' : 'veces'} · promedio ${gsK(r.a / r.n)}</div></div></div>`).join('')}</div>
+    <p class="gf">${!top.s ? 'Elegí el sector al anotar cada gasto para ver en qué se va este sobre.' : `Lo que más pesa es <b>${esc(top.s.toLowerCase())}</b>: ${gs(top.a)} en ${top.n} ${top.n === 1 ? 'vez' : 'veces'}.${top.n >= 3 ? ` Si bajás una de cada tres, te quedan unos ${gsK(top.a / 3)} más en el ciclo.` : ''}`}</p>`;
+}
 // Movimientos de una cuenta registrados antes de cargar su saldo (ya incluidos en ese saldo)
 const acctBefore = a => { const out = []; M.forEach(m => acctFlows(m).forEach(f => { if (f[0] === a.id && f[2] <= (a.iniTs || 0)) out.push({ m, d: f[1] }); })); return out; };
 const acctAll = id => { const out = []; M.forEach(m => acctFlows(m).forEach(f => { if (f[0] === id) out.push({ m, d: f[1] }); })); return out; };
@@ -449,10 +495,21 @@ function attackOrder() {
   const list = act.slice().sort((a, b) => allTae ? taeN(b) - taeN(a) : (b.cuota / loanSaldo(b)) - (a.cuota / loanSaldo(a)));
   return { list, mode: allTae ? 'tae' : 'flujo' };
 }
+/* Plan mes a mes: las horas extra se pueden cambiar por mes y el segundo aguinaldo aparta 1/12 de cada sueldo.
+   Las dos cosas bajan lo que ese mes va a deudas; primero se usa la parte del ingreso que no tenía destino. */
+const extraFor = k => { const o = S.settings.extraMes || {}; return k in o ? o[k] : S.settings.extra; };
+const incomeFor = k => S.settings.base + extraFor(k);
+const save13For = (k, on = S.settings.ahorro13) => on ? Math.round(incomeFor(k) / 12) : 0;
+const vivirPlan = () => sum(S.budget.filter(b => b.id !== 'cuotas'), b => b.amt || 0);
+function debtBudgetFor(k, m13) {
+  const st = S.settings, slack = Math.max(0, st.base + st.extra - vivirPlan() - debtBudget());
+  const menos = st.extra - extraFor(k), ahorro = save13For(k, m13 == null ? st.ahorro13 : m13);
+  return Math.max(0, debtBudget() + Math.max(0, -menos) - Math.max(0, Math.max(0, menos) + ahorro - slack));
+}
 /* Hoja de ruta: simulación mes a mes desde tu situación REAL (lo que ya aplicaste).
    Monto fijo para deudas cada mes; primero la tarjeta (tasa alta), después los préstamos en orden de ataque.
    Lo que libera cada préstamo pasa al siguiente (bola de nieve). */
-function simulate() {
+function simulate(m13) {
   const loans = S.loans.map(l => ({ id: l.id, name: debtName(l), cs: l.cuotas.filter(c => !c.paid).map(c => ({ d: c.d, a: c.a })) }));
   let cd = cardDebt();
   const left = () => sum(loans, l => sum(l.cs, c => c.a)) + cd;
@@ -462,9 +519,9 @@ function simulate() {
   let k = k0;
   for (let i = 0; i < 132; i++) {
     // Mes actual: el sueldo ya está comprometido; cuenta lo que hay en el cofre. Meses siguientes: el monto fijo del plan.
-    let budget = i === 0 ? sum(loans, l => sum(l.cs.filter(c => ym(c.d) <= k), c => c.a)) + Math.max(0, S.funds.cofre) : debtBudget();
+    let budget = i === 0 ? sum(loans, l => sum(l.cs.filter(c => ym(c.d) <= k), c => c.a)) + Math.max(0, S.funds.cofre) : debtBudgetFor(k, m13);
     let lump = 0, lumpTo = null;
-    const kills = [], killIds = []; let cuotas = 0;
+    const kills = [], killIds = [], cu = []; let cuotas = 0;
     const kill = l => { kills.push(l.name); killIds.push(l.id); };
     if (!S.settings.lumpRecibido && S.settings.lumpMes === k && S.settings.lump) {
       lump = S.settings.lump;
@@ -477,7 +534,7 @@ function simulate() {
       }
       budget += rem;
     }
-    loans.forEach(l => { while (l.cs.length && ym(l.cs[0].d) <= k) { budget -= l.cs[0].a; cuotas += l.cs[0].a; l.cs.shift(); if (!l.cs.length) kill(l); } });
+    loans.forEach(l => { while (l.cs.length && ym(l.cs[0].d) <= k) { budget -= l.cs[0].a; cuotas += l.cs[0].a; cu.push({ id: l.id, name: l.name, a: l.cs[0].a, d: l.cs[0].d }); l.cs.shift(); if (!l.cs.length) kill(l); } });
     let extra = Math.max(0, budget), tarjeta = 0, ataque = 0, target = null;
     if (cd > 0 && extra > 0) { tarjeta = Math.min(cd, extra); cd -= tarjeta; extra -= tarjeta; }
     for (const id of order) {
@@ -488,7 +545,7 @@ function simulate() {
         if (c.a <= extra) { extra -= c.a; ataque += c.a; l.cs.pop(); if (!l.cs.length) kill(l); } else { c.a -= extra; ataque += extra; extra = 0; }
       }
     }
-    months.push({ k, cuotas, tarjeta, cardDone: tarjeta > 0 && cd <= 0, ataque, target, lump, lumpTo, kills, killIds, left: left() });
+    months.push({ k, cuotas, tarjeta, cardDone: tarjeta > 0 && cd <= 0, ataque, target, lump, lumpTo, kills, killIds, cu, left: left() });
     if (left() <= 0) return { fin: k, months };
     k = addMonth(k, 1);
   }
@@ -670,6 +727,7 @@ function applyMov(m) {
     case 'retiro': addTo(m.goal, -m.amt); break;
     case 'mover': addTo(m.from, -m.amt); addTo(m.to, m.amt); break;
     case 'pagoiva': addTo('iva', -m.fromRes); break;
+    case 'ajuste': if (m.card) { const c = card(m.card); if (c) c.saldo += (m.dir || 1) * m.amt; } break;
     case 'pagoprov': {
       const p = payable(m.payable);
       if (p && !p.pagos.some(x => x.id === m.id)) p.pagos.push({ id: m.id, d: m.date, amt: m.amt, mov: m.id });
@@ -692,6 +750,7 @@ function revertMov(m) {
       if (m.src === 'caja') addTo('emprender', m.amt);
       break;
     }
+    case 'ajuste': if (m.card) { const c = card(m.card); if (c) c.saldo -= (m.dir || 1) * m.amt; } break;
     case 'aporte': addTo(m.goal, -m.amt); break;
     case 'retiro': addTo(m.goal, m.amt); break;
     case 'mover': addTo(m.from, m.amt); addTo(m.to, -m.amt); break;
@@ -1001,6 +1060,12 @@ function nextSteps() {
     if (fd > rf.cuentas + 1000) add(2, 'coins', 'yellow', `Tus fondos suman ${gs(fd)} y en tus cuentas hay ${gs(rf.cuentas)}`,
       'El cofre, el colchón y la caja dicen para qué es tu plata: no pueden sumar más de lo que tenés. Cuadralos para que el plan trabaje con números reales.', 'Cuadrar fondos', 'data-act="fondos"');
   }
+  // Segundo aguinaldo: 1/12 de lo cobrado en este ciclo
+  if (st.ahorro13 && goal('aguinaldo2')) {
+    const kc = curCycle(), cob = sum(M.filter(m => m.t === 'ingreso' && (m.tipo === 'sueldo' || m.tipo === 'extra') && mCycle(m) === kc), m => m.amt);
+    const put = sum(M.filter(m => mCycle(m) === kc), m => m.t === 'ingreso' ? (m.split || {}).aguinaldo2 || 0 : m.t === 'aporte' && m.goal === 'aguinaldo2' ? m.amt : 0), falta = Math.round(cob / 12) - put;
+    if (falta >= 1000) add(3, 'gift', 'green', `Apartá ${gs(falta)} para tu segundo aguinaldo`, `Es 1/12 de los ${gs(cob)} que cobraste en este ciclo. Pasalo a una cuenta aparte y anotalo en la meta.`, 'Aportar', 'data-act="goal" data-id="aguinaldo2"');
+  }
   return out.map((x, i) => [x, i]).sort((a, b) => a[0].p - b[0].p || a[1] - b[1]).map(x => x[0]);
 }
 function nextCard() {
@@ -1201,7 +1266,7 @@ function movMeta(m) {
     case 'pagoiva': return { icon: 'receipt', color: 'gray', title: 'Pago de IVA' + (m.periodo ? ' · ' + ymLabel(m.periodo) : ''), sign: -1 };
     case 'pagoprov': return { icon: 'box', color: 'indigo', title: 'Pago a ' + (m.prov || 'proveedor'), sign: -1 };
     case 'transf': return { icon: 'arrows', color: 'blue', title: acctName(m.from) + ' → ' + acctName(m.to), sign: 0 };
-    case 'ajuste': return { icon: 'check', color: 'gray', title: 'Ajuste · ' + acctName(m.cuenta), sign: m.dir || 1 };
+    case 'ajuste': return { icon: 'check', color: 'gray', title: 'Ajuste · ' + (m.card ? (card(m.card) || {}).name || 'tarjeta' : acctName(m.cuenta)), sign: m.card ? -(m.dir || 1) : m.dir || 1 };
     case 'mover': return { icon: 'arrows', color: 'gray', title: fundName(m.from) + ' → ' + fundName(m.to), sign: 0 };
     case 'aporte': { const g = goal(m.goal) || {}; return { icon: g.sym || 'star', color: g.color || 'gray', title: 'Aporte a ' + (g.name || 'meta'), sign: 0 }; }
     case 'retiro': { const g = goal(m.goal) || {}; return { icon: 'arrowUp', color: 'gray', title: 'Retiro de ' + (g.name || 'meta'), sign: 0 }; }
@@ -1215,9 +1280,11 @@ function movRow(m) {
   const title = route ? (m.t === 'transf' ? 'Transferencia' : 'Entre fondos') : mm.title;
   if (route) bits.push(esc(mm.title));
   const pill = m.t === 'venta' && m.cobrada === false ? '<span class="pill" style="--c:var(--orange)">Por cobrar</span>'
-    : m.medio === 'tc' ? '<span class="pill" style="--c:var(--red)">Tarjeta</span>' : '';
-  if (m.cuenta && m.t !== 'ajuste' && acctFlows(m).length) bits.push(esc(acctName(m.cuenta)));
+    : m.medio === 'tc' ? '<span class="pill" style="--c:var(--indigo)">Crédito</span>' : '';
+  if (m.cuenta && m.t !== 'ajuste' && acctFlows(m).length) { const a = acct(m.cuenta); bits.push(esc(m.t === 'gasto' && a ? acctTag(a) : acctName(m.cuenta))); }
+  else if (m.t === 'gasto' && m.medio === 'tc' && card(m.card)) bits.push(esc(card(m.card).name));
   else if (m.t === 'gasto' && m.medio !== 'tc' && MEDIO_L[m.medio]) bits.push(MEDIO_L[m.medio]);
+  if (m.sub) bits.push(esc(m.sub));
   if (m.t === 'venta' && m.costo) bits.push('ganancia ' + gsK(m.ganancia));
   if (m.t === 'venta' && m.prov) bits.push(esc(m.prov));
   if (m.t === 'transf' && m.fee) bits.push('comisión ' + gs(m.fee));
@@ -1303,12 +1370,12 @@ function cardBoss(c) {
   const used = c.linea ? c.saldo / c.linea * 100 : 0;
   return `<div class="card boss ${c.saldo > 0 ? '' : 'dead'}">
     ${c.saldo > 0 ? `<span class="pill tag" style="--c:var(--orange)">Primero</span>` : `<span class="pill tag" style="--c:var(--green)">Domada</span>`}
-    <div class="head"><span class="ico lg card-art">${sym('creditcard')}</span><div class="grow">${entTag(c, 'editCard')}<h3>${esc(c.name)}</h3><small>TAN ${esc(c.tan || '—')}% · usás el ${used.toFixed(0)}% de la línea</small></div></div>
+    <div class="head"><span class="ico lg card-art">${sym('creditcard')}</span><div class="grow">${entTag(c, 'editCard')}<h3>${esc(c.name)}</h3><small>TAN ${esc(c.tan || '—')}% · usás el ${used.toFixed(0)}% de la línea${c.conc ? ' · comparada el ' + dLabel(c.conc) : ''}</small></div></div>
     <div class="row between" style="margin-top:16px;align-items:baseline"><span class="hpn">${vu(fmt(c.saldo))}</span><small>línea ${gsK(c.linea)}</small></div>
     <div style="margin-top:8px">${bar(used, 'hpbar')}</div>
     ${c.extracto > 0 ? `<p class="boss-note">Extracto de <b>${gs(c.extracto)}</b>${c.vence ? ', vence el <b>' + dLabel(c.vence) + '</b>' : ''}. Pagá el total: con el mínimo (${gs(c.minimo)}) te cobran intereses sobre el resto.</p>` : ''}
     ${c.tope ? (() => { const sp = tcSpent(c.id), left = c.tope - sp; return `<p class="boss-note">Compras de este ciclo: <b>${gs(sp)}</b> de tu tope de ${gs(c.tope)}. ${left >= 0 ? 'Te quedan ' + gs(left) + '.' : '<b class="neg">Te pasaste por ' + gs(-left) + '.</b>'}</p>`; })() : ''}
-    <div class="caps"><button class="btn soft" data-act="payCard" data-id="${c.id}">Pagar tarjeta</button><button class="btn soft" data-act="editCard" data-id="${c.id}">${c.tope ? 'Actualizar datos' : 'Datos y tope'}</button></div>
+    <div class="caps"><button class="btn soft" data-act="payCard" data-id="${c.id}">Pagar tarjeta</button><button class="btn soft" data-act="concCard" data-id="${c.id}">Comparar con el banco</button><button class="btn soft" data-act="editCard" data-id="${c.id}">${c.tope ? 'Datos' : 'Datos y tope'}</button></div>
   </div>`;
 }
 function roadmap() {
@@ -1724,6 +1791,131 @@ function stepsSheet() {
     <p class="gf">La regla clásica es 50/30/20 (necesidades, gustos, ahorro). Mientras tengas deudas se invierte: la mayor parte va a matarlas. Cuando seas libre pasás a 50/20/30, con viajes, colchón e inversión.</p>`);
 }
 // Tarjeta protagonista de Plan: con cuánto contás por mes y cómo se reparte en tres grupos
+/* ---------- Plan del año: cada mes, qué se paga sí o sí, cuánto se ataca y cuánto se ahorra ---------- */
+const AGUI2_GOAL = () => ({ id: 'aguinaldo2', name: 'Segundo aguinaldo', target: S.settings.base + S.settings.extra, saved: 0, kind: 'base', sym: 'gift', color: 'green',
+  why: 'Cada mes apartás 1/12 de lo que cobraste. En diciembre tenés el equivalente a un sueldo más. Guardalo en una cuenta aparte para no gastarlo.' });
+// Un renglón por mes, desde hoy hasta diciembre del año que viene. Sale de la misma simulación que la hoja de ruta.
+function planMonths() {
+  const r = sim(), st = S.settings, k0 = ym(today()), end = (+k0.slice(0, 4) + 1) + '-12', out = [];
+  const fijos = sum(S.budget.filter(b => b.fijo && b.id !== 'cuotas'), b => b.amt || 0), vivir = vivirPlan() - fijos;
+  for (let k = k0, i = 0; k <= end && i < 30; k = addMonth(k, 1), i++) {
+    const m = r.months.find(x => x.k === k), cuotas = m ? m.cuotas : 0;
+    const extracto = sum(S.cards, c => c.extracto > 0 && c.vence && ym(c.vence) === k ? c.extracto : 0);
+    const ataque = m ? m.ataque + Math.max(0, m.tarjeta - extracto) : 0, deuda = m ? m.cuotas + m.tarjeta + m.ataque : 0;
+    const agui = !st.lumpRecibido && st.lumpMes === k ? st.lump : k.slice(5) === '12' && i ? st.base : 0;
+    const ahorro = i ? save13For(k) : 0, done = !m || m.left <= 0;
+    // Con la deuda terminada (o en el mes en que termina), lo que iba a deudas queda libre para ahorrar
+    const libre = i && done ? Math.max(0, debtBudgetFor(k) - (m ? deuda : 0)) + (m ? 0 : agui) : 0;
+    out.push({ k, i, m, done, ingreso: incomeFor(k), extra: extraFor(k), agui, fijos, vivir, ahorro, cuotas, extracto, ataque, deuda, libre, left: m ? m.left : 0, sioSi: fijos + cuotas + extracto });
+  }
+  return out;
+}
+let PLAN_Y = 0;
+function yearSheet(y) {
+  const all = planMonths(), k0 = ym(today()), y0 = +k0.slice(0, 4), st = S.settings;
+  PLAN_Y = y = +y || PLAN_Y || (k0.slice(5) >= '11' ? y0 + 1 : y0);
+  const ms = all.filter(x => +x.k.slice(0, 4) === y), tot = f => sum(ms, f);
+  const ahorro = tot(x => x.ahorro), libre = tot(x => x.libre), deuda = tot(x => x.deuda), cobro = tot(x => x.ingreso + x.agui);
+  const debe = totalDebt() > 0, fin = projection(), con = debe ? simulate(true).fin : '', sin = debe ? simulate(false).fin : '';
+  const row = x => {
+    const [yy, mo] = x.k.split('-'), paga = x.sioSi || x.ataque;
+    const title = paga ? 'Sí o sí ' + gsK(x.sioSi) + (x.ataque ? ' · atacás ' + gsK(x.ataque) : '') : 'Ahorrás ' + gsK(x.libre + x.ahorro);
+    const parts = ['cobrás ' + gsK(x.ingreso) + (x.agui ? ' + aguinaldo ' + gsK(x.agui) : ''), 'vivir ' + gsK(x.vivir)];
+    if (x.ahorro) parts.push('2.º aguinaldo ' + gsK(x.ahorro));
+    if (x.libre && paga) parts.push('libre ' + gsK(x.libre));
+    if (x.extra !== st.extra) parts.push(x.extra ? 'horas extra ' + gsK(x.extra) : 'sin horas extra');
+    if (x.m && x.m.kills.length) parts.push('cae ' + x.m.kills.map(esc).join(' y '));
+    return `<button class="cell road ${x.i === 0 ? 'cur' : ''} ${x.done ? 'free' : ''}" data-act="monthPlan" data-k="${x.k}"><div class="calb"><small>${yy}</small><b>${cap(MESES[+mo - 1])}</b></div>
+      <div class="tx"><div class="t">${title}</div><div class="s">${parts.join(' · ')}</div></div>
+      <div class="v"><span class="num">${x.done ? '<b class="pos">LIBRE</b>' : gsK(x.left)}</span><small>${x.done ? '' : 'queda'}</small></div></button>`;
+  };
+  openSheet(`${head('Plan del año')}
+    <div class="seg">${[y0, y0 + 1].map(v => `<button class="${v === y ? 'on' : ''}" data-act="yearPlan" data-y="${v}">${v === y0 ? 'Lo que queda de ' + v : v}</button>`).join('')}</div>
+    <div class="card herocard mt">
+      <div class="row between"><span class="cap">Plan ${y}</span><span class="cap">${!debe ? 'Sin deudas' : 'Libre en ' + ymLabel(fin)}</span></div>
+      <div class="cy-h">${ahorro + libre > 0 ? 'En el año juntás' : 'En el año pagás de deuda'}</div>
+      <div class="hero num">${vu(fmt(ahorro + libre > 0 ? ahorro + libre : deuda))}</div>
+      <p class="hero-sub">${ahorro + libre > 0 ? [ahorro ? `<b>${gsK(ahorro)}</b> de segundo aguinaldo` : '', libre ? `<b>${gsK(libre)}</b> que quedan libres al terminar la deuda` : ''].filter(Boolean).join(' y ') + '.' : 'Todavía no queda plata libre: todo va a vivir y a la deuda.'} Son estimados con tu plan de hoy.</p>
+      <div class="stats four">
+        <div><div class="k">Cobrás</div><div class="n">${gsK(cobro)}</div></div>
+        <div><div class="k">A deudas</div><div class="n">${gsK(deuda)}</div></div>
+        <div><div class="k">2.º aguinaldo</div><div class="n">${gsK(ahorro)}</div></div>
+        <div><div class="k">Queda libre</div><div class="n">${gsK(libre)}</div></div>
+      </div>
+    </div>
+    <div class="group mt"><label class="cell"><div class="tx"><div class="t">Segundo aguinaldo</div><div class="s">1/12 de cada sueldo: ${gsK((st.base + st.extra) / 12)} por mes</div></div><input type="checkbox" class="sw" data-change="ahorro13" ${st.ahorro13 ? 'checked' : ''}></label></div>
+    <p class="gf">${!debe ? 'En diciembre tenés el equivalente a un sueldo más.' : con === sin ? 'Con tu plan de hoy, apartarlo no cambia el mes en que terminás de pagar.'
+      : `Con el segundo aguinaldo terminás de pagar en <b>${ymLabel(con)}</b>; sin él, en <b>${ymLabel(sin)}</b>. Mientras debés, lo que ahorrás deja de bajar una deuda que cobra intereses: la decisión es tuya.`}</p>
+    <div class="gh">Mes a mes</div>
+    <div class="group roadmap">${ms.map(row).join('')}</div>
+    <p class="gf">“Sí o sí” son tus gastos fijos, las cuotas del mes y el extracto de la tarjeta. Tocá un mes para ver el detalle y cambiar sus horas extra.</p>`);
+}
+function monthPlanSheet(k) {
+  const x = planMonths().find(r => r.k === k); if (!x) return;
+  const st = S.settings, m = x.m, cur = x.i === 0;
+  const row = (a, s, v, cls = '') => `<div class="cell"><div class="tx"><div class="t">${a}</div>${s ? `<div class="s">${s}</div>` : ''}</div><div class="v num ${cls}">${v}</div></div>`;
+  const fj = S.budget.filter(b => b.fijo && b.id !== 'cuotas' && b.amt > 0), cards = S.cards.filter(c => c.extracto > 0 && c.vence && ym(c.vence) === k);
+  const tarjPlan = m ? Math.max(0, m.tarjeta - x.extracto) : 0, sale = x.sioSi + x.vivir + x.ahorro + x.ataque + x.libre, sobra = x.ingreso + x.agui - sale;
+  openSheet(`${head(cap(ymLabel(k)), '', '<button class="link" data-act="yearPlan">Año</button>')}
+    <div class="gh">Cobrás · ${gs(x.ingreso + x.agui)}</div>
+    <div class="group">${row('Sueldo base', '', gs(st.base))}${row('Horas extra', x.extra !== st.extra ? 'Cambiado para este mes' : 'Tu promedio', gs(x.extra))}${x.agui ? row('Aguinaldo', st.lumpMes === k ? '' : 'Estimado: un sueldo base', gs(x.agui)) : ''}</div>
+    <div class="gh">Pagás sí o sí · ${gs(x.sioSi)}</div>
+    <div class="group">${fj.map(b => row(esc(b.name), fijosOf(b.id).map(f => esc(f.name) + ' día ' + (f.dia || 1)).join(' · '), gs(b.amt))).join('')}
+      ${m ? m.cu.map(c => row(esc(c.name), 'Cuota · vence el ' + dLabel(c.d), gs(c.a))).join('') : ''}
+      ${cards.map(c => row(esc(c.name), 'Extracto · vence el ' + dLabel(c.vence), gs(c.extracto))).join('')}
+      ${!x.sioSi ? row('Nada obligatorio', 'Sin cuotas ni gastos fijos cargados', gs(0)) : ''}</div>
+    <div class="gh">Para vivir · ${gs(x.vivir)}</div>
+    <div class="group"><button class="cell" data-act="sobres"><div class="tx"><div class="t">Tus sobres del día a día</div><div class="s">Súper, comida, transporte y gustos</div></div><div class="v num">${gs(x.vivir)}</div>${CHEV}</button></div>
+    ${x.ahorro || x.ataque || x.libre ? `<div class="gh">Con lo que queda</div><div class="group">
+      ${x.ahorro ? row('Segundo aguinaldo', '1/12 de lo que cobrás', gs(x.ahorro)) : ''}
+      ${tarjPlan ? row('Atacar la tarjeta', 'Bajar el saldo que no entró en el extracto', gs(tarjPlan)) : ''}
+      ${m && m.ataque ? row('Atacar ' + esc(m.target || 'la deuda'), 'Adelantar cuotas desde la última', gs(m.ataque)) : ''}
+      ${x.libre ? row('Libre para ahorrar', x.done && m ? 'La deuda termina este mes' : 'Ya sin deudas', gs(x.libre), 'pos') : ''}</div>` : ''}
+    ${m && m.lump ? `<p class="gf">El aguinaldo ${m.lumpTo ? 'precancela ' + esc(m.lumpTo) + ' y lo que sobra sigue el plan' : 'entra al plan de ataque'}.</p>` : ''}
+    <div class="note mt">${cur ? 'Este es el mes en curso: lo que ya pagaste está descontado. Lo que falta, con sus botones de pago, está en los pagos del ciclo.'
+      : x.agui ? `Al cierre ${x.done ? 'quedás <b>sin deudas</b>' : 'debés <b>' + gs(x.left) + '</b>'}.`
+      : sobra < -1000 ? `<b class="neg">Faltan ${gs(-sobra)}.</b> Las cuotas y los gastos fijos superan lo que cobrás: bajá sobres del día a día o sumá ventas ese mes. Al cierre debés ${gs(x.left)}.`
+      : `${sobra > 1000 ? `Quedan <b>${gs(sobra)}</b> sin destino: van al cofre o al colchón. ` : 'Cada guaraní tiene destino. '}Al cierre ${x.done ? 'quedás <b>sin deudas</b>' : 'debés <b>' + gs(x.left) + '</b>'}.`}</div>
+    ${x.i < 2 ? `<div class="caps"><button class="btn soft" data-act="cobro" data-k="${cur ? '' : 'next'}">${cur ? 'Ver lo que falta pagar en este ciclo' : 'Ver el plan del próximo cobro'}</button></div>` : ''}
+    ${cur ? '' : `<div class="gh">Horas extra de ${ymLabel(k)}</div>
+      <div class="group">${field('Monto', money('mpX', x.extra, '0'))}</div>
+      <p class="gf">Tu promedio es ${gs(st.extra)}. Si ese mes no vas a hacer horas extra, dejalo en 0: el plan baja el ataque de ese mes y recalcula la fecha.</p>
+      <button class="btn p w mt" data-act="saveMonthPlan" data-k="${k}">Guardar</button>`}`);
+}
+function saveMonthPlan(k) {
+  const st = S.settings, v = parseN(($('#mpX') || {}).value), o = Object.assign({}, st.extraMes || {});
+  if (v === st.extra) delete o[k]; else o[k] = v;
+  st.extraMes = o; SIM = null; commit(); render(); monthPlanSheet(k);
+  toast(cap(ymLabel(k)) + ': ' + (v ? 'horas extra ' + gs(v) : 'sin horas extra') + ' · libre en ' + ymLabel(projection()));
+}
+
+/* ---------- Tarjeta: comparar con la app del banco, igual que las cuentas ---------- */
+function concCardSheet(id) {
+  const c = card(id); if (!c) return;
+  const ms = M.filter(m => m.card === c.id && (m.t === 'pagotc' || m.t === 'ajuste' || (m.t === 'gasto' && m.medio === 'tc'))).sort(byDateDesc).slice(0, 30);
+  openSheet(`${head('Comparar con el banco')}
+    <p class="gf" style="margin:0 4px 10px">Abrí la app del banco y copiá la <b>deuda total</b> de ${esc(c.name)}. En Libre debés <b>${gs(c.saldo)}</b>.</p>
+    <div class="group">${field('Deuda total en el banco', `<input id="ccA" data-money inputmode="numeric" placeholder="0" autocomplete="off" data-id="${c.id}">`)}</div>
+    <div id="ccOut" class="mt"></div>
+    ${ms.length ? `<div class="gh">Lo último anotado en esta tarjeta</div><div class="group ic">${ms.map(movRow).join('')}</div>
+      <p class="gf">Comparalo línea por línea con las transacciones del banco. Si una compra no era con la tarjeta, tocala, elegí Editar y cambiá con qué pagaste.</p>` : ''}`);
+}
+function concCardLive() {
+  const inp = $('#ccA'), out = $('#ccOut'); if (!inp || !out) return;
+  const c = card(inp.dataset.id), diff = parseN(inp.value) - c.saldo;
+  out.innerHTML = !inp.value.trim() ? '' : !diff ? `<div class="note"><b>Coincide.</b> Libre y el banco dicen lo mismo.</div><button class="btn p w mt" data-act="doConcCard" data-id="${c.id}">Marcar como comparada</button>`
+    : `<div class="note">${diff > 0 ? `El banco dice <b>${gs(diff)} más</b>: te falta anotar compras hechas con la tarjeta.` : `El banco dice <b>${gs(-diff)} menos</b>: falta anotar un pago, o alguna compra de la lista no era con la tarjeta.`}</div>
+      <div class="btns mt"><button class="btn" data-act="${diff > 0 ? 'addTc' : 'payCard'}" data-id="${c.id}">${diff > 0 ? 'Anotar una compra' : 'Anotar un pago'}</button><button class="btn p" data-act="doConcCard" data-id="${c.id}">Ajustar ${gs(Math.abs(diff))}</button></div>
+      <p class="gf">Primero buscá qué falta. El ajuste deja Libre igual al banco y queda anotado como “Ajuste” para que lo puedas revisar o borrar.</p>`;
+}
+function doConcCard(id) {
+  const c = card(id), inp = $('#ccA'); if (!c || !inp || !inp.value.trim()) return toast('Escribí la deuda total que muestra tu banco');
+  const diff = parseN(inp.value) - c.saldo; c.conc = today();
+  if (!diff) { commit(); closeSheet(); render(); haptic(15); return toast(c.name + ': coincide con el banco'); }
+  const m = { id: uid(), ts: Date.now(), date: today(), amt: Math.abs(diff), dir: diff > 0 ? 1 : -1, t: 'ajuste', card: id, note: 'Comparación con el banco' };
+  applyMov(m); M.push(m); commit({ add: [m] }); closeSheet(); render();
+  toast('Ajuste de ' + (diff > 0 ? '+' : '−') + gs(Math.abs(diff)) + ' en ' + c.name);
+}
 function distCard() {
   const st = S.settings, ing = st.base + st.extra;
   if (!ing) return `<div class="card"><p class="why">Cargá tu sueldo y tus horas extra en <button class="link" data-act="settings">Ajustes del plan</button> para ver cómo repartir tu plata.</p></div>`;
@@ -1781,6 +1973,7 @@ function vPlan() {
   return `${lt('Plan', 'Tu estrategia', `<button class="icbtn" data-act="settings" aria-label="Ajustes">${sym('gear')}</button>`)}
   <div class="cols"><div class="ca">
   ${distCard()}
+  <div class="group ic mt">${cellLink('yearPlan', 'calendar', 'blue', 'Plan del año, mes a mes', 'Qué pagar sí o sí, cuánto atacar y cuánto ahorrar')}</div>
   ${fijosSection()}
   </div><div class="cb">
   ${sh('Sobres del ciclo', '<button class="link" data-act="newBudget">Agregar</button>')}
@@ -1809,7 +2002,7 @@ function vPlan() {
     <button class="cell" data-act="account">${icoBox('cloud', 'blue')}<div class="tx"><div class="t">Cuenta y datos</div><div class="s"><span class="sync syncdot ${cloud ? 'ok' : 'local'}"></span>${cloud ? esc(USER && USER.email) : 'Solo en este dispositivo'}</div></div>${CHEV}</button>
   </div>
   </div></div>
-  <p class="gf center" style="margin-top:26px">Libre · v3.0.0</p>`;
+  <p class="gf center" style="margin-top:26px">Libre · v3.1.0</p>`;
 }
 
 /* =========================================================================
@@ -1822,6 +2015,7 @@ function openAdd(t, o = {}) {
   REG.cob = 'si'; REG.cuenta = acctDefault(); REG.cuentaProv = ''; REG.origen = ''; REG.dupOk = false;
   if (!S.cards.find(c => c.id === REG.card)) REG.card = S.cards[0] ? S.cards[0].id : '';
   if (!S.budget.find(b => b.id === REG.cat && b.id !== 'cuotas')) REG.cat = (S.budget.find(b => b.id !== 'cuotas') || {}).id;
+  REG.sub = guessSub(REG.cat);
   REG.fijo = defFijo(REG.cat);
   const p = o.pay && payable(o.pay);
   if (p) { REG.t = 'venta'; REG.costoA = 'proveedor'; REG.pay = p.id; REG.ivaC = p.iva || 'none'; REG.d.costo = fmt(payPend(p)); }
@@ -1856,10 +2050,11 @@ function addHtml() {
     ${neg || !fijosOf(REG.cat).length ? '' : (() => { const pend = fijosPend(REG.cat);
       return `<div class="gh">¿Qué estás pagando?</div><div class="chips">${pend.map(f => regChip('fijo', f.id, f.name + ' · ' + gsK(f.amt), f.sym || 'pin', f.color || 'blue', REG.fijo === f.id)).join('')}${regChip('fijo', '', 'Otro gasto', 'tag', 'gray', !REG.fijo)}</div>
         <p class="gf">${!pend.length ? 'Los gastos fijos de este sobre ya están pagados en este ciclo.' : REG.fijo ? 'Queda tachado en tus gastos fijos y en los pagos del ciclo.' : 'Si es uno de tus gastos fijos, elegilo: así no lo pagás dos veces.'}</p>`; })()}
-    <div class="gh">Pagado con</div>
-    <div class="seg">${segBtns('reg', 'medio', neg ? [['caja', 'Caja negocio'], ['tc', 'Tarjeta'], ['debito', 'Personal']] : [['debito', 'Débito'], ['efectivo', 'Efectivo'], ['tc', 'Tarjeta']], REG.medio)}</div>
-    ${REG.medio === 'tc' ? (S.cards.length > 1 ? `<div class="chips mt">${S.cards.map(c => regChip('card', c.id, c.name, 'creditcard', 'indigo', REG.card === c.id)).join('')}</div>` : '')
-      + `<p class="gf">${S.cards.length ? 'Con tarjeta, el jefe Tarjeta recupera vida. Solo si vas a pagar el total del extracto.' : 'No tenés tarjetas cargadas: agregala en Batalla.'}</p>` : regAcct('cuenta', 'Sale de la cuenta', REG.cuenta) + regOrig()}
+    ${neg ? '' : (() => { const ss = subsOf(REG.cat), b = S.budget.find(x => x.id === REG.cat); return ss.length ? `<div class="gh">¿Qué fue?</div><div class="chips">${ss.map(x => regChip('sub', esc(x), x, b.sym, b.color, REG.sub === x)).join('')}${regChip('sub', '', 'Otro', 'minus', 'gray', !REG.sub)}</div>` : ''; })()}
+    <div class="gh">¿Con qué pagaste?</div>
+    ${srcChips(srcOf(REG), 'data-act="regSrc"')}
+    <p class="gf">${srcNote(REG)}${REG.medio === 'tc' && S.cards.length ? ' Usala solo si vas a pagar el total del extracto.' : ''}</p>
+    ${REG.medio === 'tc' ? '' : (neg ? `<div class="seg">${segBtns('reg', 'medio', [['caja', 'De la caja del negocio'], ['debito', 'De tu bolsillo']], REG.medio === 'caja' ? 'caja' : 'debito')}</div>` : '') + regOrig()}
     <div class="gh">IVA incluido</div>
     <div class="seg">${segBtns('reg', 'iva', [['none', 'Sin dato'], ['10', '10%'], ['5', '5%'], ['ex', 'Exento']], REG.iva)}</div>
     <p class="gf">${neg ? 'Con factura a tu RUC, este IVA es <b>crédito fiscal</b>: se descuenta del IVA de tus ventas.' : 'Informativo: cuánto IVA pagás como consumidor.'}</p>`;
@@ -1870,7 +2065,7 @@ function addHtml() {
       aguinaldo: 'El golpe del año: completá colchón y caja del negocio; todo el resto al cofre para precancelar.',
       otro: 'Ingreso extraordinario: idealmente, la mayor parte al cofre.'
     }[REG.tipo];
-    const rows = [['cofre', 'Al cofre'], ['colchon', 'Al colchón'], ['emprender', 'A la caja del negocio']].concat(investOpen() && goal('inversion') ? [['inversion', 'A inversión']] : [])
+    const rows = [['cofre', 'Al cofre'], ['colchon', 'Al colchón'], ['emprender', 'A la caja del negocio']].concat(S.settings.ahorro13 && goal('aguinaldo2') ? [['aguinaldo2', 'Al segundo aguinaldo']] : []).concat(investOpen() && goal('inversion') ? [['inversion', 'A inversión']] : [])
       .concat(travelOpen() ? S.goals.filter(g => g.kind === 'viaje').map(g => [g.id, g.name]) : []);
     body = `
     <div class="gh">Tipo</div>
@@ -1914,7 +2109,7 @@ function addHtml() {
     ${field('Nota', `<input id="fNote" placeholder="Opcional" value="${esc(d.note || '')}">`)}
   </div>
   <div id="dupWarn" class="mt2"></div>
-  <button class="btn p w mt2" data-act="saveAdd">Guardar ${t === 'gasto' ? 'gasto' : t === 'ingreso' ? 'ingreso' : 'venta'}</button>`;
+  <button class="btn p w mt2" data-act="saveAdd">Guardar ${t === 'gasto' ? 'gasto · ' + esc(srcLabel(REG)) : t === 'ingreso' ? 'ingreso' : 'venta'}</button>`;
 }
 // Venta: a qué proveedor le pagás el costo (match con su deuda)
 function provBlock() {
@@ -1934,7 +2129,11 @@ function mountAdd(focus = true) {
 }
 function suggestSplit(amt, tipo) {
   const out = { cofre: 0, colchon: 0, emprender: 0 };
-  if (!amt || tipo === 'sueldo') return out;
+  if (!amt) return out;
+  // Segundo aguinaldo: 1/12 de cada sueldo y de las horas extra
+  const a13 = S.settings.ahorro13 && goal('aguinaldo2') && (tipo === 'sueldo' || tipo === 'extra') ? Math.round(amt / 12) : 0;
+  if (a13) { out.aguinaldo2 = a13; amt -= a13; }
+  if (tipo === 'sueldo') return out;
   const col = goal('colchon'), emp = goal('emprender');
   const fc = Math.max(0, col.target - col.saved), fe = Math.max(0, emp.target - emp.saved);
   if (tipo === 'aguinaldo') { out.colchon = Math.min(amt, fc); out.emprender = Math.min(amt - out.colchon, fe); out.cofre = amt - out.colchon - out.emprender; }
@@ -1983,6 +2182,8 @@ function saveAdd() {
   let msg = '';
   if (REG.t === 'gasto') {
     m.ambito = REG.amb; m.medio = REG.medio; m.cat = REG.amb === 'negocio' ? 'negocio' : REG.cat;
+    if (m.ambito !== 'negocio' && m.medio !== 'tc') { const a0 = acct(REG.cuenta); if (a0) m.medio = a0.kind === 'efectivo' ? 'efectivo' : 'debito'; }
+    if (m.ambito !== 'negocio' && REG.sub && subsOf(m.cat).includes(REG.sub)) m.sub = REG.sub;
     if (m.medio === 'tc') { if (!S.cards.length) { toast('Primero agregá tu tarjeta en Batalla'); return; } m.card = REG.card || S.cards[0].id; }
     m.iva = REG.iva; m.ivaAmt = ivaOf(amt, REG.iva);
     if (m.medio !== 'tc' && REG.cuenta && acct(REG.cuenta)) { m.cuenta = REG.cuenta; lsSet('libre-acct', REG.cuenta); }
@@ -2014,6 +2215,7 @@ function saveAdd() {
     // Tope de la tarjeta: avisa cuánto llevás en el ciclo
     const tcd = m.medio === 'tc' ? card(m.card) : null;
     if (tcd && tcd.tope) { const sp = tcSpent(tcd.id, m.ciclo || cycleOf(date)) + amt; msg = sp > tcd.tope ? `Te pasaste del tope de la tarjeta por ${gs(sp - tcd.tope)}` : `Con tarjeta en este ciclo: ${gs(sp)} de ${gs(tcd.tope)}`; }
+    msg += ' · ' + srcLabel(m);
   } else if (REG.t === 'ingreso') {
     m.tipo = REG.tipo; const split = {}; let tot = 0;
     $$('#sheet [data-split]').forEach(i => { const v = parseN(i.value); if (v) { split[i.id.slice(3)] = v; tot += v; } });
@@ -2064,7 +2266,7 @@ function diaCero() {
 function movDetail(id) {
   const m = M.find(x => x.id === id); if (!m) return;
   const mm = movMeta(m), rows = [['Fecha', dLabel(m.date)]];
-  if (m.t === 'gasto') { rows.push(['Tipo', m.ambito === 'negocio' ? 'Negocio' : 'Personal'], ['Pagado con', MEDIO_L[m.medio] || '—']); if (m.ivaAmt) rows.push(['IVA ' + esc(m.iva) + '%', gs(m.ivaAmt)]); }
+  if (m.t === 'gasto') { rows.push(['Tipo', m.ambito === 'negocio' ? 'Negocio' : 'Personal'], ['Pagado con', `<button class="link" data-act="editMov" data-id="${m.id}">${esc(srcLabel(m))}</button>`]); if (m.sub) rows.push(['Sector', esc(m.sub)]); if (m.ivaAmt) rows.push(['IVA ' + esc(m.iva) + '%', gs(m.ivaAmt)]); }
   if (m.t === 'ingreso') Object.entries(m.split || {}).forEach(([k, v]) => rows.push([fundName(k), gs(v)]));
   if (m.t === 'venta') {
     if (m.costo) rows.push(['Costo del producto', '− ' + gs(m.costo)]);
@@ -2084,7 +2286,7 @@ function movDetail(id) {
       rows.push(['Cobro', 'Cobrado el ' + dLabel(m.cobD || m.date)]);
       if (S.accounts.length) { acctBtn('cuenta', 'Cobrado en', m.cuenta); if (m.provPaid && m.payable) acctBtn('cuentaProv', 'Pago al proveedor desde', m.cuentaProv || m.cuenta); }
     }
-  } else if (S.accounts.length && (['ingreso', 'cuota', 'ataque', 'precancel', 'pagotc', 'pagoiva', 'pagoprov'].includes(m.t) || (m.t === 'gasto' && m.medio !== 'tc')))
+  } else if (S.accounts.length && ['ingreso', 'cuota', 'ataque', 'precancel', 'pagotc', 'pagoiva', 'pagoprov'].includes(m.t))
     acctBtn('cuenta', m.t === 'ingreso' ? 'Entró en' : 'Pagado desde', m.cuenta);
   // Con qué plata se pagó (propia o la que te quedó de un préstamo)
   if ((['cuota', 'ataque', 'precancel', 'pagotc', 'pagoiva', 'pagoprov'].includes(m.t) || (m.t === 'gasto' && m.medio !== 'tc')) && (m.origen || fondoLoans().length)) {
@@ -2092,7 +2294,7 @@ function movDetail(id) {
     rows.push(['Con plata de', `<button class="link" data-act="movOrig" data-id="${m.id}">${ol ? 'Préstamo ' + esc(entOf(ol) || ol.name) : 'Propia'}</button>`]);
   }
   if (m.t === 'transf') rows.push(['Desde', esc(acctName(m.from))], ['Hacia', esc(acctName(m.to))]);
-  if (m.t === 'ajuste') rows.push(['Cuenta', esc(acctName(m.cuenta))]);
+  if (m.t === 'ajuste') rows.push(m.card ? ['Tarjeta', esc((card(m.card) || {}).name || '—')] : ['Cuenta', esc(acctName(m.cuenta))]);
   if (m.t === 'precancel' && m.ahorro) rows.push(['Ahorro en intereses', gs(m.ahorro)]);
   if (m.note) rows.push(['Nota', esc(m.note)]);
   if (m.t === 'transf' && m.fee) rows.push(['Comisión del banco', gs(m.fee)]);
@@ -2379,13 +2581,13 @@ function payCardSheet(id) {
   const c = card(id);
   openSheet(`${head('Pagar tarjeta')}
     <div class="g2">${tile({ k: 'Extracto (total)', icon: 'creditcard', color: 'indigo', value: fmt(c.extracto) })}${tile({ k: 'Mínimo', icon: 'minus', color: 'red', value: fmt(c.minimo) })}</div>
-    <div class="group mt">${field('Monto pagado', money('sAmt', c.extracto || c.saldo))}</div>
+    <div class="group mt">${field('Monto pagado', money('sAmt', c.extracto || c.saldo))}${field('Fecha del pago', `<input id="sDate" type="date" value="${today()}">`)}</div>
     ${acctPicker('sCta')}${origPicker('sOrig')}
     <button class="btn p w mt2" data-act="doPayCard" data-id="${c.id}">Confirmar pago</button>`);
 }
 function doPayCard(id) {
   const c = card(id), amt = parseN($('#sAmt').value); if (!amt) return toast('Ingresá un monto');
-  const m = { id: uid(), ts: Date.now(), date: today(), amt, t: 'pagotc', card: c.id, note: c.name, prevSaldo: c.saldo, prevExtracto: c.extracto, cuenta: pickedAcct('sCta'), origen: pickedOrig('sOrig') };
+  const m = { id: uid(), ts: Date.now(), date: ($('#sDate') || {}).value || today(), amt, t: 'pagotc', card: c.id, note: c.name, prevSaldo: c.saldo, prevExtracto: c.extracto, cuenta: pickedAcct('sCta'), origen: pickedOrig('sOrig') };
   c.saldo = Math.max(0, c.saldo - amt); SIM = null;
   const full = amt >= c.extracto; M.push(m); addXP(full ? 40 : 10); checkin();
   m.exPaid = Math.min(amt, c.extracto); c.extracto -= m.exPaid;
@@ -2944,34 +3146,51 @@ function linkFijo(id) {
 const AMT_EDIT = ['gasto', 'ingreso', 'aporte', 'retiro', 'transf', 'pagoprov', 'pagoiva', 'ajuste', 'mover'];
 function editMovSheet(id) {
   const m = M.find(x => x.id === id); if (!m) return;
-  const canAmt = AMT_EDIT.includes(m.t), cats = S.budget.filter(b => b.id !== 'cuotas');
+  const canAmt = AMT_EDIT.includes(m.t), cats = S.budget.filter(b => b.id !== 'cuotas'), pers = m.t === 'gasto' && m.ambito !== 'negocio';
+  const conCuenta = S.accounts.length && ['ingreso', 'cuota', 'ataque', 'precancel', 'pagotc', 'pagoiva', 'pagoprov', 'aporte'].includes(m.t);
+  const opts = cur => S.accounts.map(a => `<option value="${a.id}" ${a.id === cur ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
   openSheet(`${head('Editar movimiento', `<button class="link b" data-act="saveMovEdit" data-id="${id}">Guardar</button>`, `<button class="link" data-act="movDetail" data-id="${id}">Atrás</button>`)}
     <p class="gf" style="margin:0 4px 10px">${esc(movMeta(m).title)}</p>
     <div class="group">
       ${canAmt ? field('Monto', money('emA', m.amt)) : ''}
       ${m.t === 'transf' ? field('Comisión del banco', money('emF', m.fee || '', '0')) : ''}
       ${field('Fecha', `<input id="emD" type="date" value="${esc(m.date)}">`)}
-      ${m.t === 'gasto' && m.ambito !== 'negocio' ? field('Sobre', `<select id="emC">${cats.map(b => `<option value="${b.id}" ${b.id === m.cat ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>`) : ''}
+      ${pers ? field('Sobre', `<select id="emC">${cats.map(b => `<option value="${b.id}" ${b.id === m.cat ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>`) : ''}
+      ${pers && subsOf(m.cat).length ? field('Sector', `<select id="emS"><option value="">Otro</option>${subsOf(m.cat).map(s => `<option ${s === m.sub ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`) : ''}
+      ${m.t === 'transf' && S.accounts.length ? field('Desde', `<select id="emFrom">${opts(m.from)}</select>`) + field('Hacia', `<select id="emTo">${opts(m.to)}</select>`) : ''}
       ${field('Nota', `<input id="emN" placeholder="Opcional" value="${esc(m.note || '')}">`)}
     </div>
+    ${m.t === 'gasto' ? `<div class="gh">¿Con qué pagaste?</div><input type="hidden" id="emSrc" value="${esc(srcOf(m))}">${srcChips(srcOf(m), 'data-act="pick" data-target="emSrc"')}
+      <p class="gf">Si lo cargaste en otra cuenta, o en la tarjeta de crédito en vez de la cuenta, elegí la correcta: los saldos se corrigen solos.</p>` : ''}
+    ${conCuenta ? acctPicker('emAcc', m.t === 'ingreso' ? 'Entró en' : 'Pagado desde', m.cuenta || '') : ''}
     ${canAmt ? '' : '<p class="gf">El monto de este movimiento no se edita porque mueve un cronograma o una venta: si está mal, borralo y cargalo de nuevo.</p>'}
-    <p class="gf">La cuenta se cambia desde el detalle (tocando el nombre de la cuenta).</p>
     <button class="btn p w mt2" data-act="saveMovEdit" data-id="${id}">Guardar cambios</button>`);
 }
 function saveMovEdit(id) {
   const m = M.find(x => x.id === id); if (!m) return;
-  const canAmt = AMT_EDIT.includes(m.t);
+  const canAmt = AMT_EDIT.includes(m.t), val = i => { const e = $('#' + i); return e ? e.value : null; };
+  if (m.t === 'transf' && val('emFrom') && val('emFrom') === val('emTo')) return toast('Elegí dos cuentas distintas');
   if (canAmt) {
     const amt = parseN($('#emA').value); if (!amt) return toast('Ingresá el monto');
     if (m.t === 'ingreso' && sum(Object.values(m.split || {})) > amt) return toast('Ya repartiste más que ese monto: borrá el ingreso y cargalo de nuevo');
     revertMov(m);
     m.amt = amt;
-    if (m.t === 'transf') m.fee = parseN(($('#emF') || {}).value);
-    if (m.t === 'gasto') m.ivaAmt = ivaOf(amt, m.iva);
+    if (m.t === 'transf') { m.fee = parseN(val('emF') || ''); if (val('emFrom')) { m.from = val('emFrom'); m.to = val('emTo'); } }
+    if (m.t === 'gasto') {
+      m.ivaAmt = ivaOf(amt, m.iva);
+      // Cambio de origen: de una cuenta a otra, o entre la cuenta y la tarjeta de crédito
+      const src = val('emSrc');
+      if (src != null && src !== srcOf(m)) {
+        setSrc(m, src);
+        if (m.medio === 'tc') { delete m.cuenta; delete m.origen; } else { delete m.card; if (!m.cuenta) delete m.cuenta; }
+      }
+    }
     if (m.t === 'pagoiva') m.fromRes = Math.max(0, Math.min(S.funds.iva, amt));
     if ($('#emC')) m.cat = $('#emC').value;
+    if (m.t === 'gasto') { const s = val('emS'); if (s && subsOf(m.cat).includes(s)) m.sub = s; else if (s === '' || !subsOf(m.cat).includes(m.sub)) delete m.sub; }
     applyMov(m);
   }
+  if ($('#emAcc')) { const v = val('emAcc'); if (v) m.cuenta = v; else delete m.cuenta; }
   m.date = $('#emD').value || m.date; m.note = $('#emN').value.trim();
   if (m.t === 'venta' && m.cobD && m.cobD < m.date) m.cobD = m.date;
   SIM = null; checkAch(); commit({ add: [m] }); render(); verifySheet(id); toast('Movimiento actualizado');
@@ -3056,20 +3275,23 @@ function budgetSheet(id) {
       ${auto ? `<div class="cell"><div class="tx s2">Monto por ciclo</div><div class="v num">${gs(b.amt)}</div></div>` : field('Monto por ciclo', money('bAmt', b ? b.amt : ''))}
     </div>
     ${b && !auto ? `<p class="gf">Promedio de los últimos 3 ciclos: <b>${gs(avg)}</b>.</p>` : ''}
+    ${b && b.fijo ? '' : `<div class="group mt">${field('Sectores', `<input id="bSubs" placeholder="Ej: Desayuno, Almuerzo, Cena" value="${esc((b && b.subs || []).join(', '))}">`)}</div><p class="gf">Opcional, separados por coma. Al anotar un gasto de este sobre elegís el sector, y acá ves en cuál se va la plata.</p>`}
+    ${b ? subBreak(b, k) : ''}
     ${movs.length ? `<div class="gh">Gastos de este ciclo</div><div class="group ic">${movs.map(movRow).join('')}</div>` : ''}
     ${custom ? `<div class="gh">Tipo</div><input type="hidden" id="bT" value="${b ? b.tipo : 'nec'}"><div class="seg">${[['nec', 'Necesidad'], ['deseo', 'Gusto']].map(([v, l]) => `<button class="${(b ? b.tipo : 'nec') === v ? 'on' : ''}" data-act="pick" data-target="bT" data-v="${v}">${l}</button>`).join('')}</div>
       <div class="gh">Ícono</div><div class="card" style="padding:14px">${symPicker('bS', b ? b.sym : 'tag', color)}</div>
       <div class="gh">Color</div><div class="card" style="padding:14px">${colorPicker('bC', color)}</div>` : ''}
     ${b && custom ? `<button class="btn w mt2" style="--c:var(--red)" data-act="delBudget" data-id="${b.id}">Eliminar sobre</button>` : ''}`}`);
 }
+const subsIn = () => { const e = $('#bSubs'); return e ? uniq(e.value.split(',').map(x => x.trim().slice(0, 24))).slice(0, 8) : null; };
 function saveBudget(id) {
   const inp = $('#bAmt'), amt = inp ? parseN(inp.value) : 0;
   if (id) {
-    const b = S.budget.find(x => x.id === id); if (inp) b.amt = amt;
+    const b = S.budget.find(x => x.id === id), ss = subsIn(); if (inp) b.amt = amt; if (ss) b.subs = ss;
     if ($('#bN')) Object.assign(b, { name: $('#bN').value.trim() || b.name, tipo: $('#bT').value, sym: $('#bS').value, color: $('#bC').value });
   } else {
     const name = $('#bN').value.trim(); if (!name) return toast('Poné un nombre');
-    S.budget.push({ id: 'c_' + uid(), name, amt, tipo: $('#bT').value, sym: $('#bS').value, color: $('#bC').value, why: '' });
+    S.budget.push({ id: 'c_' + uid(), name, amt, tipo: $('#bT').value, sym: $('#bS').value, color: $('#bC').value, why: '', subs: subsIn() || [] });
   }
   commit(); closeSheet(); render(); toast('Sobre guardado');
 }
@@ -3455,7 +3677,7 @@ const ACT = {
     // Al elegir un gasto fijo, si todavía no escribiste el monto se completa con el suyo
     const prefill = id => { const f = fijo(id), a = $('#fAmt'); if (f && a && !parseN(a.value)) a.value = fmt(f.amt); };
     REG.dupOk = false;
-    if (k === 'cat') { REG.cat = v; REG.fijo = defFijo(v); prefill(REG.fijo); }
+    if (k === 'cat') { REG.cat = v; REG.fijo = defFijo(v); REG.sub = guessSub(v); prefill(REG.fijo); }
     else if (k === 'fijo') { REG.fijo = v; prefill(v); }
     else if (k === 'amb') { REG.amb = v; REG.medio = v === 'negocio' ? 'caja' : 'debito'; REG.iva = v === 'negocio' ? '10' : 'none'; }
     else if (k === 'pay') { REG.pay = v; const p = payable(v); if (p) { const ci = $('#fCosto'); if (ci) ci.value = fmt(payPend(p)); REG.ivaC = p.iva || 'none'; } }
@@ -3479,6 +3701,10 @@ const ACT = {
   editCuota: d => cuotaSheet(d.id, +d.n), saveCuota: d => saveCuota(d.id, +d.n),
   addDebt: () => addDebtChooser(), newLoan: () => loanForm(), newCard: () => cardForm(),
   payCard: d => payCardSheet(d.id), doPayCard: d => doPayCard(d.id),
+  concCard: d => concCardSheet(d.id), doConcCard: d => doConcCard(d.id),
+  addTc: d => { REG.amb = 'personal'; REG.medio = 'tc'; REG.card = d.id; openAdd('gasto'); },
+  regSrc: d => { setSrc(REG, d.v); REG.dupOk = false; rerenderAdd(); },
+  yearPlan: d => yearSheet(d.y), monthPlan: d => monthPlanSheet(d.k), saveMonthPlan: d => saveMonthPlan(d.k),
   editCard: d => cardForm(d.id), saveCard: d => saveCard(d.id), delCard: (d, el) => armed(el) && delCard(d.id),
   budget: d => budgetSheet(d.id), newBudget: () => budgetSheet(), saveBudget: d => saveBudget(d.id), delBudget: (d, el) => armed(el) && delBudget(d.id),
   goal: d => goalSheet(d.id), goalMove: d => goalMove(d.id, d.dir), saveGoal: d => saveGoalTarget(d.id),
@@ -3538,6 +3764,7 @@ const ACT = {
   obLegacy: () => { try { const r = fromV1(JSON.parse(lsGet(LEGACY_KEY))); replaceAll(r.state, r.movs); showApp(); toast('Datos de la versión anterior importados'); } catch (e) { toast('No se pudieron leer los datos anteriores'); } }
 };
 const CHG = {
+  ahorro13: el => { S.settings.ahorro13 = el.checked; if (el.checked && !goal('aguinaldo2')) S.goals.push(AGUI2_GOAL()); SIM = null; commit(); render(); yearSheet(); toast(el.checked ? 'Segundo aguinaldo activado' : 'Segundo aguinaldo desactivado'); },
   cobroLive: () => cobroLive(),
   lockToggle: async el => {
     if (el.checked) { try { await enableLock(); toast('Listo: la app pide Face ID / huella al abrirse'); } catch (e) { el.checked = false; toast('No se pudo activar: ' + (e.name === 'NotAllowedError' ? 'cancelado' : e.message || e.name)); } }
@@ -3562,6 +3789,7 @@ document.addEventListener('input', e => {
   if (t.matches && t.matches('input[data-money]')) { const n = parseN(t.value); t.value = n ? fmt(n) : ''; }
   if (t.closest && t.closest('#sheet') && $('#fAmt')) addLive(e);
   if (t.id === 'cnA') concLive();
+  if (t.id === 'ccA') concCardLive();
   if (t.id === 'cpA') cobroLive();
   if (t.id && t.id.indexOf('fd') === 0) fondosLive();
 });
