@@ -1,6 +1,6 @@
 // Libre · matá la deuda como en un juego, emprendé y desbloqueá tus viajes.
-import * as Store from './store.js?v=3.1.0';
-import * as Merge from './merge.js?v=3.1.0';
+import * as Store from './store.js?v=3.1.1';
+import * as Merge from './merge.js?v=3.1.1';
 
 /* =========================================================================
    Utilidades
@@ -1798,6 +1798,7 @@ const AGUI2_GOAL = () => ({ id: 'aguinaldo2', name: 'Segundo aguinaldo', target:
 function planMonths() {
   const r = sim(), st = S.settings, k0 = ym(today()), end = (+k0.slice(0, 4) + 1) + '-12', out = [];
   const fijos = sum(S.budget.filter(b => b.fijo && b.id !== 'cuotas'), b => b.amt || 0), vivir = vivirPlan() - fijos;
+  const c0 = cycleData(); // el mes en curso muestra solo lo que todavía falta pagar y gastar
   for (let k = k0, i = 0; k <= end && i < 30; k = addMonth(k, 1), i++) {
     const m = r.months.find(x => x.k === k), cuotas = m ? m.cuotas : 0;
     const extracto = sum(S.cards, c => c.extracto > 0 && c.vence && ym(c.vence) === k ? c.extracto : 0);
@@ -1806,7 +1807,8 @@ function planMonths() {
     const ahorro = i ? save13For(k) : 0, done = !m || m.left <= 0;
     // Con la deuda terminada (o en el mes en que termina), lo que iba a deudas queda libre para ahorrar
     const libre = i && done ? Math.max(0, debtBudgetFor(k) - (m ? deuda : 0)) + (m ? 0 : agui) : 0;
-    out.push({ k, i, m, done, ingreso: incomeFor(k), extra: extraFor(k), agui, fijos, vivir, ahorro, cuotas, extracto, ataque, deuda, libre, left: m ? m.left : 0, sioSi: fijos + cuotas + extracto });
+    const fj = i ? fijos : c0.fijosPend;
+    out.push({ k, i, m, done, ingreso: incomeFor(k), extra: extraFor(k), agui, fijos: fj, vivir: i ? vivir : c0.vivirLeft, ahorro, cuotas, extracto, ataque, deuda, libre, left: m ? m.left : 0, sioSi: fj + cuotas + extracto });
   }
   return out;
 }
@@ -1860,19 +1862,19 @@ function monthPlanSheet(k) {
     <div class="gh">Cobrás · ${gs(x.ingreso + x.agui)}</div>
     <div class="group">${row('Sueldo base', '', gs(st.base))}${row('Horas extra', x.extra !== st.extra ? 'Cambiado para este mes' : 'Tu promedio', gs(x.extra))}${x.agui ? row('Aguinaldo', st.lumpMes === k ? '' : 'Estimado: un sueldo base', gs(x.agui)) : ''}</div>
     <div class="gh">Pagás sí o sí · ${gs(x.sioSi)}</div>
-    <div class="group">${fj.map(b => row(esc(b.name), fijosOf(b.id).map(f => esc(f.name) + ' día ' + (f.dia || 1)).join(' · '), gs(b.amt))).join('')}
+    <div class="group">${cur ? cobroItems().items.filter(i => i.grp === 'fijos').map(i => row(esc(i.t), i.s, gs(i.a))).join('') : fj.map(b => row(esc(b.name), fijosOf(b.id).map(f => esc(f.name) + ' día ' + (f.dia || 1)).join(' · '), gs(b.amt))).join('')}
       ${m ? m.cu.map(c => row(esc(c.name), 'Cuota · vence el ' + dLabel(c.d), gs(c.a))).join('') : ''}
       ${cards.map(c => row(esc(c.name), 'Extracto · vence el ' + dLabel(c.vence), gs(c.extracto))).join('')}
-      ${!x.sioSi ? row('Nada obligatorio', 'Sin cuotas ni gastos fijos cargados', gs(0)) : ''}</div>
+      ${!x.sioSi ? row('Nada obligatorio', cur ? 'Ya pagaste los gastos fijos y las cuotas del mes' : 'Sin cuotas ni gastos fijos cargados', gs(0)) : ''}</div>
     <div class="gh">Para vivir · ${gs(x.vivir)}</div>
-    <div class="group"><button class="cell" data-act="sobres"><div class="tx"><div class="t">Tus sobres del día a día</div><div class="s">Súper, comida, transporte y gustos</div></div><div class="v num">${gs(x.vivir)}</div>${CHEV}</button></div>
+    <div class="group"><button class="cell" data-act="sobres"><div class="tx"><div class="t">Tus sobres del día a día</div><div class="s">${cur ? 'Lo que te queda en este ciclo' : 'Súper, comida, transporte y gustos'}</div></div><div class="v num">${gs(x.vivir)}</div>${CHEV}</button></div>
     ${x.ahorro || x.ataque || x.libre ? `<div class="gh">Con lo que queda</div><div class="group">
       ${x.ahorro ? row('Segundo aguinaldo', '1/12 de lo que cobrás', gs(x.ahorro)) : ''}
       ${tarjPlan ? row('Atacar la tarjeta', 'Bajar el saldo que no entró en el extracto', gs(tarjPlan)) : ''}
       ${m && m.ataque ? row('Atacar ' + esc(m.target || 'la deuda'), 'Adelantar cuotas desde la última', gs(m.ataque)) : ''}
       ${x.libre ? row('Libre para ahorrar', x.done && m ? 'La deuda termina este mes' : 'Ya sin deudas', gs(x.libre), 'pos') : ''}</div>` : ''}
     ${m && m.lump ? `<p class="gf">El aguinaldo ${m.lumpTo ? 'precancela ' + esc(m.lumpTo) + ' y lo que sobra sigue el plan' : 'entra al plan de ataque'}.</p>` : ''}
-    <div class="note mt">${cur ? 'Este es el mes en curso: lo que ya pagaste está descontado. Lo que falta, con sus botones de pago, está en los pagos del ciclo.'
+    <div class="note mt">${cur ? 'Es el mes en curso: muestra solo lo que todavía falta. Los botones para pagar están en los pagos del ciclo.'
       : x.agui ? `Al cierre ${x.done ? 'quedás <b>sin deudas</b>' : 'debés <b>' + gs(x.left) + '</b>'}.`
       : sobra < -1000 ? `<b class="neg">Faltan ${gs(-sobra)}.</b> Las cuotas y los gastos fijos superan lo que cobrás: bajá sobres del día a día o sumá ventas ese mes. Al cierre debés ${gs(x.left)}.`
       : `${sobra > 1000 ? `Quedan <b>${gs(sobra)}</b> sin destino: van al cofre o al colchón. ` : 'Cada guaraní tiene destino. '}Al cierre ${x.done ? 'quedás <b>sin deudas</b>' : 'debés <b>' + gs(x.left) + '</b>'}.`}</div>
@@ -2002,7 +2004,7 @@ function vPlan() {
     <button class="cell" data-act="account">${icoBox('cloud', 'blue')}<div class="tx"><div class="t">Cuenta y datos</div><div class="s"><span class="sync syncdot ${cloud ? 'ok' : 'local'}"></span>${cloud ? esc(USER && USER.email) : 'Solo en este dispositivo'}</div></div>${CHEV}</button>
   </div>
   </div></div>
-  <p class="gf center" style="margin-top:26px">Libre · v3.1.0</p>`;
+  <p class="gf center" style="margin-top:26px">Libre · v3.1.1</p>`;
 }
 
 /* =========================================================================
@@ -3786,7 +3788,7 @@ document.addEventListener('submit', e => e.preventDefault()); // ningún formula
 document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); if (el && CHG[el.dataset.change]) CHG[el.dataset.change](el, e); });
 document.addEventListener('input', e => {
   const t = e.target;
-  if (t.matches && t.matches('input[data-money]')) { const n = parseN(t.value); t.value = n ? fmt(n) : ''; }
+  if (t.matches && t.matches('input[data-money]')) { const n = parseN(t.value); t.value = n ? fmt(n) : /^\s*0+\s*$/.test(t.value) ? '0' : ''; }
   if (t.closest && t.closest('#sheet') && $('#fAmt')) addLive(e);
   if (t.id === 'cnA') concLive();
   if (t.id === 'ccA') concCardLive();
