@@ -235,7 +235,7 @@ input[type=range]{width:100%;accent-color:var(--blue)}
 .hp .gain{margin-top:14px;padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--green) 14%,transparent);color:var(--label);font-size:14px;font-weight:500;text-align:center}
 .hp hr{border:0;border-top:.5px solid var(--sep);margin:16px 0}
 /* Acciones rápidas: círculos neutros con el glifo en el color de acento, como en Wallet y Contactos */
-.qa{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:22px}
+.qa{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:22px}
 .qa button{border:0;background:none;font:inherit;font-size:12px;font-weight:500;color:var(--label);display:flex;flex-direction:column;align-items:center;gap:7px;cursor:pointer;padding:0}
 .qa button span{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;color:var(--blue);background:var(--bg2);box-shadow:var(--shadow);transition:transform .12s}
 .qa button span svg.i{width:26px;height:26px;stroke-width:2.1}
@@ -756,3 +756,6 @@ body.locked .side,body.locked .topbar{visibility:hidden}
 .lk.d,.lkeys i.d{border-top-style:dashed;opacity:1}
 .lk.g,.lkeys i.g{border-top-color:var(--c-pago)}
 .lk.b,.lkeys i.b{border-top-color:var(--c-fijo);border-top-style:dashed}
+.chip.plain{padding:7px 13px;font-variant-numeric:tabular-nums}
+/* verificación: el texto completo, sin cortar la pregunta */
+.vchk .t,.vchk .s{white-space:normal;line-height:1.35}
