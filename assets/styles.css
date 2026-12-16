@@ -389,9 +389,9 @@ body.locked .dock,body.locked #app{visibility:hidden}
 
 /* ---------- colores de los gráficos (validados para daltonismo, en claro y oscuro) ----------
    fijo = gastos fijos · deuda = cuotas y tarjeta · vivir = día a día · neg = negocio */
-:root{--c-fijo:#007aff;--c-deuda:#e98600;--c-vivir:#2a9db3;--c-neg:#af52de}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--c-fijo:#2f8cff;--c-deuda:#d67a00;--c-vivir:#2a9db3;--c-neg:#a45bd0}}
-:root[data-theme=dark]{--c-fijo:#2f8cff;--c-deuda:#d67a00;--c-vivir:#2a9db3;--c-neg:#a45bd0}
+:root{--c-pago:#1a7f37;--c-fijo:#007aff;--c-deuda:#e98600;--c-vivir:#2a9db3;--c-neg:#af52de}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--c-pago:#2ab84f;--c-fijo:#2f8cff;--c-deuda:#d67a00;--c-vivir:#2a9db3;--c-neg:#a45bd0}}
+:root[data-theme=dark]{--c-pago:#2ab84f;--c-fijo:#2f8cff;--c-deuda:#d67a00;--c-vivir:#2a9db3;--c-neg:#a45bd0}
 .sg-fijo{background:var(--c-fijo);color:#fff}
 .sg-deuda{background:var(--c-deuda);color:#1c1c1e}
 .sg-vivir{background:var(--c-vivir);color:#1c1c1e}
@@ -743,3 +743,16 @@ body.locked .side,body.locked .topbar{visibility:hidden}
 /* origen de un gasto: cuentas y tarjetas de crédito en un solo selector, separadas por un rótulo */
 .srcs .srcl{flex-basis:100%;font-size:12px;font-weight:600;color:var(--label2);margin-top:8px}
 .srcs .srcl:first-child{margin-top:0}
+/* gráfico de Batalla: lo pagado (verde, continua) contra lo proyectado (azul, punteada) */
+.dseg{margin-top:16px}
+.dchart .proj{stroke-dasharray:5 5;opacity:.85}
+.dchart .plan{fill:none;stroke:var(--c-fijo);stroke-width:2;stroke-dasharray:5 5;stroke-linecap:round;stroke-linejoin:round}
+.dchart .pdot{fill:var(--bg2);stroke:var(--c-fijo);stroke-width:2}
+.dchart .pdot.d{stroke:var(--red)}
+.dchart .real.g{stroke:var(--c-pago);stroke-width:2.5}
+.dchart .wash.g{fill:var(--c-pago);opacity:.14}
+.dchart .dot.g{fill:var(--c-pago)}
+.dchart .dot.b{fill:var(--c-fijo)}
+.lk.d,.lkeys i.d{border-top-style:dashed;opacity:1}
+.lk.g,.lkeys i.g{border-top-color:var(--c-pago)}
+.lk.b,.lkeys i.b{border-top-color:var(--c-fijo);border-top-style:dashed}
