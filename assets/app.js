@@ -1,6 +1,6 @@
 // Libre · matá la deuda como en un juego, emprendé y desbloqueá tus viajes.
-import * as Store from './store.js?v=3.3.0';
-import * as Merge from './merge.js?v=3.3.0';
+import * as Store from './store.js?v=3.4.0';
+import * as Merge from './merge.js?v=3.4.0';
 
 /* =========================================================================
    Utilidades
@@ -535,7 +535,29 @@ function attackOrder() {
    Las dos cosas bajan lo que ese mes va a deudas; primero se usa la parte del ingreso que no tenía destino. */
 const extraFor = k => { const o = S.settings.extraMes || {}; return k in o ? o[k] : S.settings.extra; };
 const incomeFor = k => S.settings.base + extraFor(k);
-const save13For = (k, on = S.settings.ahorro13) => on ? Math.round(incomeFor(k) / 12) : 0;
+const a13Desde = () => S.settings.ahorro13Desde || '';
+const save13For = (k, on = S.settings.ahorro13) => on && k >= a13Desde() ? Math.round(incomeFor(k) / 12) : 0;
+// Los meses que se juntan este año (o el primero, si todavía no empezó): hasta diciembre
+function a13Months() {
+  const cur = curCycle(), d = a13Desde() || cur, y = (d > cur ? d : cur).slice(0, 4), out = [];
+  for (let k = d > y + '-01' ? d : y + '-01'; k <= y + '-12'; k = addMonth(k, 1)) out.push(k);
+  return out;
+}
+const a13Total = () => sum(a13Months(), k => Math.round(incomeFor(k) / 12));
+const a13Rango = () => { const ms = a13Months(), a = MESES_L[+ms[0].slice(5) - 1], y = ms[0].slice(0, 4); return ms.length > 1 ? `de ${a} a diciembre de ${y}` : `${a} de ${y}`; };
+// Lo que cambia tus ingresos cambia también la meta, salvo que le hayas puesto un monto tuyo
+function a13Sync(f) {
+  const g = S.settings.ahorro13 && goal('aguinaldo2'), b = g ? a13Total() : 0;
+  f(); if (g && g.target === b) g.target = a13Total();
+}
+// En un ciclo: lo que toca apartar, lo que ya apartaste y lo que falta. "est" es el cobro que todavía no anotaste.
+function a13Cycle(k, est = 0) {
+  if (!S.settings.ahorro13 || !goal('aguinaldo2') || k < a13Desde()) return { toca: 0, split: 0, aporte: 0, falta: 0, cobrado: 0 };
+  const ms = M.filter(m => mCycle(m) === k), ins = ms.filter(m => m.t === 'ingreso');
+  const cobrado = est || sum(ins.filter(m => m.tipo === 'sueldo' || m.tipo === 'extra'), m => m.amt), toca = Math.round(cobrado / 12);
+  const split = sum(ins, m => (m.split || {}).aguinaldo2 || 0), aporte = sum(ms.filter(m => m.t === 'aporte' && m.goal === 'aguinaldo2'), m => m.amt);
+  return { toca, split, aporte, falta: Math.max(0, toca - split - aporte), cobrado };
+}
 const fijosExtra = () => S.fijos.filter(f => (f.amb || 'personal') !== 'personal' && f.amt > 0); // contadora, aportes: no salen de un sobre
 const fijosExtraTot = () => sum(fijosExtra(), f => f.amt);
 const vivirPlan = () => sum(S.budget.filter(b => b.id !== 'cuotas'), b => b.amt || 0);
@@ -1101,11 +1123,8 @@ function nextSteps() {
       'El cofre, el colchón y la caja dicen para qué es tu plata: no pueden sumar más de lo que tenés. Cuadralos para que el plan trabaje con números reales.', 'Cuadrar fondos', 'data-act="fondos"');
   }
   // Segundo aguinaldo: 1/12 de lo cobrado en este ciclo
-  if (st.ahorro13 && goal('aguinaldo2')) {
-    const kc = curCycle(), cob = sum(M.filter(m => m.t === 'ingreso' && (m.tipo === 'sueldo' || m.tipo === 'extra') && mCycle(m) === kc), m => m.amt);
-    const put = sum(M.filter(m => mCycle(m) === kc), m => m.t === 'ingreso' ? (m.split || {}).aguinaldo2 || 0 : m.t === 'aporte' && m.goal === 'aguinaldo2' ? m.amt : 0), falta = Math.round(cob / 12) - put;
-    if (falta >= 1000) add(3, 'gift', 'green', `Apartá ${gs(falta)} para tu segundo aguinaldo`, `Es 1/12 de los ${gs(cob)} que cobraste en este ciclo. Pasalo a una cuenta aparte y anotalo en la meta.`, 'Aportar', 'data-act="goal" data-id="aguinaldo2"');
-  }
+  const a13 = a13Cycle(curCycle());
+  if (a13.falta >= 1000) add(3, 'gift', 'green', `Apartá ${gs(a13.falta)} para tu segundo aguinaldo`, `Es 1/12 de los ${gs(a13.cobrado)} que cobraste en este ciclo. Pasalo a una cuenta aparte y anotalo en la meta.`, 'Aportar', 'data-act="goal" data-id="aguinaldo2"');
   return out.map((x, i) => [x, i]).sort((a, b) => a[0].p - b[0].p || a[1] - b[1]).map(x => x[0]);
 }
 function nextCard() {
@@ -1910,7 +1929,7 @@ function stepsSheet() {
 }
 // Tarjeta protagonista de Plan: con cuánto contás por mes y cómo se reparte en tres grupos
 /* ---------- Plan del año: cada mes, qué se paga sí o sí, cuánto se ataca y cuánto se ahorra ---------- */
-const AGUI2_GOAL = () => ({ id: 'aguinaldo2', name: 'Segundo aguinaldo', target: S.settings.base + S.settings.extra, saved: 0, kind: 'base', sym: 'gift', color: 'green',
+const AGUI2_GOAL = () => ({ id: 'aguinaldo2', name: 'Segundo aguinaldo', target: a13Total(), saved: 0, kind: 'base', sym: 'gift', color: 'green',
   why: 'Cada mes apartás 1/12 de lo que cobraste. En diciembre tenés el equivalente a un sueldo más. Guardalo en una cuenta aparte para no gastarlo.' });
 // Un renglón por mes, desde hoy hasta diciembre del año que viene. Sale de la misma simulación que la hoja de ruta.
 function planMonths() {
@@ -1928,6 +1947,12 @@ function planMonths() {
     const fj = i ? fijos : c0.fijosPend;
     out.push({ k, i, m, done, ingreso: incomeFor(k), extra: extraFor(k), agui, fijos: fj, vivir: i ? vivir : c0.vivirLeft, ahorro, cuotas, extracto, ataque, deuda, libre, left: m ? m.left : 0, sioSi: fj + cuotas + extracto });
   }
+  return out;
+}
+// Meses para elegir el inicio: desde el ciclo en curso (o el que ya elegiste) hasta diciembre del año que viene
+function a13Opts() {
+  const cur = curCycle(), d = a13Desde(), out = [], end = (+today().slice(0, 4) + 1) + '-12';
+  for (let k = d && d < cur ? d : cur; k <= end; k = addMonth(k, 1)) out.push(k);
   return out;
 }
 let PLAN_Y = 0;
@@ -1963,7 +1988,8 @@ function yearSheet(y) {
         <div><div class="k">Queda libre</div><div class="n">${gsK(libre)}</div></div>
       </div>
     </div>
-    <div class="group mt"><label class="cell"><div class="tx"><div class="t">Segundo aguinaldo</div><div class="s">1/12 de cada sueldo: ${gsK((st.base + st.extra) / 12)} por mes</div></div><input type="checkbox" class="sw" data-change="ahorro13" ${st.ahorro13 ? 'checked' : ''}></label></div>
+    <div class="group mt"><label class="cell"><div class="tx"><div class="t">Segundo aguinaldo</div><div class="s">${st.ahorro13 ? `${cap(a13Rango())}: ${gsK(a13Total())}` : `1/12 de cada sueldo: ${gsK((st.base + st.extra) / 12)} por mes`}</div></div><input type="checkbox" class="sw" data-change="ahorro13" ${st.ahorro13 ? 'checked' : ''}></label>
+      ${st.ahorro13 ? field('Empieza en', `<select id="a13K" data-change="ahorro13Desde">${a13Opts().map(k => `<option value="${k}" ${k === (a13Desde() || curCycle()) ? 'selected' : ''}>${cap(ymLabel(k))}</option>`).join('')}</select>`) : ''}</div>
     <p class="gf">${!debe ? 'En diciembre tenés el equivalente a un sueldo más.' : con === sin ? 'Con tu plan de hoy, apartarlo no cambia el mes en que terminás de pagar.'
       : `Con el segundo aguinaldo terminás de pagar en <b>${ymLabel(con)}</b>; sin él, en <b>${ymLabel(sin)}</b>. Mientras debés, lo que ahorrás deja de bajar una deuda que cobra intereses: la decisión es tuya.`}</p>
     <div class="gh">Mes a mes</div>
@@ -2005,7 +2031,7 @@ function monthPlanSheet(k) {
 function saveMonthPlan(k) {
   const st = S.settings, v = parseN(($('#mpX') || {}).value), o = Object.assign({}, st.extraMes || {});
   if (v === st.extra) delete o[k]; else o[k] = v;
-  st.extraMes = o; SIM = null; rePlan(); commit(); render(); monthPlanSheet(k);
+  a13Sync(() => { st.extraMes = o; }); SIM = null; rePlan(); commit(); render(); monthPlanSheet(k);
   toast(cap(ymLabel(k)) + ': ' + (v ? 'horas extra ' + gs(v) : 'sin horas extra') + ' · libre en ' + ymLabel(projection()));
 }
 
@@ -2085,7 +2111,7 @@ function goalRow(g) {
   const pc = g.target ? g.saved / g.target * 100 : 0, locked = goalLocked(g);
   return `<button class="cell" data-act="goal" data-id="${g.id}">${icoBox(locked ? 'lock' : g.sym, locked ? 'gray' : g.color)}<div class="tx">
     <div class="row between"><span class="t">${esc(g.name)}</span><span class="num" style="font-size:15px;flex:none">${gsK(g.saved)} <span class="s2">/ ${g.target ? gsK(g.target) : 'sin meta'}</span></span></div>
-    ${locked ? `<div class="s">${g.kind === 'viaje' ? 'Se abre al quedar libre de deudas' : 'Se abre con el colchón completo'}</div>` : `<div style="margin-top:7px">${bar(pc, '', `var(--${g.color})`)}</div>`}</div>${CHEV}</button>`;
+    ${locked ? `<div class="s">${g.kind === 'viaje' ? 'Se abre al quedar libre de deudas' : 'Se abre con el colchón completo'}</div>` : `<div style="margin-top:7px">${bar(pc, '', `var(--${g.color})`)}</div>${g.id === 'aguinaldo2' && S.settings.ahorro13 ? `<div class="s" style="margin-top:5px">${cap(a13Rango())}</div>` : ''}`}</div>${CHEV}</button>`;
 }
 function vPlan() {
   const F = fases(), total = sum(F, f => f[1].length), done = F.reduce((a, f) => a + f[1].filter(t => S.tasks[t[0]]).length, 0);
@@ -2122,7 +2148,7 @@ function vPlan() {
     <button class="cell" data-act="account">${icoBox('cloud', 'blue')}<div class="tx"><div class="t">Cuenta y datos</div><div class="s"><span class="sync syncdot ${cloud ? 'ok' : 'local'}"></span>${cloud ? esc(USER && USER.email) : 'Solo en este dispositivo'}</div></div>${CHEV}</button>
   </div>
   </div></div>
-  <p class="gf center" style="margin-top:26px">Libre · v3.3.0</p>`;
+  <p class="gf center" style="margin-top:26px">Libre · v3.4.0</p>`;
 }
 
 /* =========================================================================
@@ -2187,7 +2213,7 @@ function addHtml() {
       aguinaldo: 'El golpe del año: completá colchón y caja del negocio; todo el resto al cofre para precancelar.',
       otro: 'Ingreso extraordinario: idealmente, la mayor parte al cofre.'
     }[REG.tipo];
-    const rows = [['cofre', 'Al cofre'], ['colchon', 'Al colchón'], ['emprender', 'A la caja del negocio']].concat(S.settings.ahorro13 && goal('aguinaldo2') ? [['aguinaldo2', 'Al segundo aguinaldo']] : []).concat(investOpen() && goal('inversion') ? [['inversion', 'A inversión']] : [])
+    const rows = [['cofre', 'Al cofre'], ['colchon', 'Al colchón'], ['emprender', 'A la caja del negocio']].concat(S.settings.ahorro13 && goal('aguinaldo2') && cycleOf(d.date || today()) >= a13Desde() ? [['aguinaldo2', 'Al segundo aguinaldo']] : []).concat(investOpen() && goal('inversion') ? [['inversion', 'A inversión']] : [])
       .concat(travelOpen() ? S.goals.filter(g => g.kind === 'viaje').map(g => [g.id, g.name]) : []);
     body = `
     <div class="gh">Tipo</div>
@@ -2255,7 +2281,7 @@ function suggestSplit(amt, tipo) {
   const out = { cofre: 0, colchon: 0, emprender: 0 };
   if (!amt) return out;
   // Segundo aguinaldo: 1/12 de cada sueldo y de las horas extra
-  const a13 = S.settings.ahorro13 && goal('aguinaldo2') && (tipo === 'sueldo' || tipo === 'extra') ? Math.round(amt / 12) : 0;
+  const a13 = S.settings.ahorro13 && $('#sp_aguinaldo2') && cycleOf(($('#fDate') || {}).value || today()) >= a13Desde() && (tipo === 'sueldo' || tipo === 'extra') ? Math.round(amt / 12) : 0;
   if (a13) { out.aguinaldo2 = a13; amt -= a13; }
   if (tipo === 'sueldo') return out;
   const col = goal('colchon'), emp = goal('emprender');
@@ -2862,6 +2888,8 @@ function cobroList(k, ingreso, useCofre) {
   // Para vivir: lo que queda en los sobres del día a día (sin contar dos veces un fijo que sale de esos sobres)
   const viv = Math.max(0, c.vivirLeft - sum(c.items.filter(x => x.grp === 'vivir'), x => x.a));
   if (viv) { left -= viv; html += `<div class="gh">Para vivir hasta el ${dLabel(c.w.next)}</div><div class="group ic"><button class="cell cobro" data-act="sobres">${icoBox('cart', 'teal')}<div class="tx"><div class="t"><span class="nb2">${++n}</span>Lo que queda en tus sobres</div><div class="s">${c.daysLeft ? gsK(c.vivirLeft / Math.max(1, c.daysLeft)) + ' por día · ' + c.daysLeft + ' días' : 'Supermercado, comida, transporte…'}</div>${q()}</div><div class="v num">${gsK(viv)}</div></button></div>`; }
+  const a13 = a13Cycle(k, c.estimado ? ingreso : 0); left -= a13.aporte;
+  if (a13.falta >= 1000) { left -= a13.falta; html += `<div class="gh">Para ahorrar</div><div class="group ic"><button class="cell cobro" data-act="goal" data-id="aguinaldo2">${icoBox('gift', 'green')}<div class="tx"><div class="t"><span class="nb2">${++n}</span>Segundo aguinaldo</div><div class="s">1/12 de lo que cobrás</div>${q()}</div><div class="v num">${gsK(a13.falta)}</div></button></div>`; }
   html += left >= 0
     ? `<div class="note mt"><b>Te sobran ${gs(left)}</b>: van al cofre para atacar ${cardDebt() > 0 ? 'la tarjeta (el resto de su saldo)' : 'a ' + esc((attackOrder().list.find(l => l.id !== S.settings.lumpTarget) || {}).name || 'la deuda')}. No los dejes sueltos en la cuenta.</div>`
     : `<div class="note mt" style="background:color-mix(in srgb,var(--red) 12%,transparent)"><b style="color:var(--red)">Faltan ${gs(-left)}.</b> ${useCofre ? 'Recortá sobres del día a día (comida afuera, pádel), sumá ventas o esperá las horas extra.' : cofre ? 'Activá “Usar el cofre” (' + gsK(cofre) + '); si no alcanza, recortá sobres o sumá ventas.' : 'Recortá sobres del día a día, sumá ventas o esperá las horas extra.'}</div>`;
@@ -3445,6 +3473,17 @@ function goalSheet(id) {
     const tp = travelPlan().find(x => x.g.id === id);
     info = `<div class="note mt">${locked ? `<b>Se desbloquea cuando seas libre</b> (estimado ${ymLabel(projection())}). ` : ''}Con el 30% de lo que hoy va a deudas (${gs(debtBudget() * 0.3)}/mes), esta meta se completa en ~<b>${tp && tp.n != null ? tp.n + (tp.n === 1 ? ' mes' : ' meses') : '—'}</b>${tp && tp.done ? ' → ' + ymLabel(tp.done) : ''}. El monto es un estimado (pasajes + 4–5 noches + gastos): cotizá y ajustalo.</div>`;
   }
+  let lista = '';
+  if (g.id === 'aguinaldo2' && S.settings.ahorro13) {
+    const ms = a13Months(), k0 = curCycle();
+    info = `<div class="note mt">Lo juntás <b>${a13Rango()}</b>: ${ms.length} ${ms.length === 1 ? 'aporte' : 'aportes'}, ${gs(a13Total())} en total.${a13Desde() > k0 ? ` Empezás con lo que cobres el <b>${dLabel(cycleStart(ms[0]))}</b>; hasta entonces no apartás nada.` : ''}</div>`;
+    lista = `<div class="gh">Mes a mes</div><div class="group">${ms.map(k => {
+      const x = a13Cycle(k), put = x.split + x.aporte, plan = x.cobrado ? x.toca : save13For(k), ok = put > 0 && put >= plan - 1;
+      const s = ok ? 'Apartado' : put ? 'Apartaste ' + gs(put) + ' · faltan ' + gs(plan - put) : x.cobrado ? 'Falta apartar' : k < k0 ? 'Sin aporte' : 'El ' + (+cycleStart(k).slice(8)) + ' de ' + MESES[+k.slice(5) - 1] + (extraFor(k) ? '' : ' · sin horas extra');
+      return `<div class="cell"><div class="tx"><div class="t">${cap(MESES_L[+k.slice(5) - 1])}</div><div class="s ${x.cobrado && !ok ? 'neg' : ''}">${s}</div></div><div class="v num ${ok ? 'pos' : ''}">${gs(ok ? put : plan)}</div></div>`;
+    }).join('')}</div><p class="gf">Es 1/12 de lo que cobrás cada mes. Si un mes cobrás más o menos, el aporte cambia solo.</p>
+    <div class="caps"><button class="btn soft" data-act="yearPlan">Ver el plan del año</button></div>`;
+  }
   openSheet(`${head(esc(g.name))}
     <div class="center" style="padding:4px 0 12px">${icoBox(locked ? 'lock' : g.sym, locked ? 'gray' : g.color, 'xl')}${big(fmt(g.saved) + '<span class="u">Gs</span>')}<small>${g.target ? 'de ' + gs(g.target) + ' · ' + pc.toFixed(0) + '%' : 'sin meta todavía'}</small></div>
     ${bar(pc, 'lg', `var(--${g.color})`)}
@@ -3452,6 +3491,7 @@ function goalSheet(id) {
     ${info}
     ${locked ? '' : `<div class="group mt2">${field('Monto', money('gAmt'))}</div>
     <div class="btns mt"><button class="btn p" data-act="goalMove" data-id="${id}" data-dir="in">Aportar</button><button class="btn" data-act="goalMove" data-id="${id}" data-dir="out">Retirar</button></div>`}
+    ${lista}
     <div class="gh">Objetivo</div>
     <div class="group">${field('Meta', money('gTarget', g.target))}</div>
     <button class="btn w mt" data-act="saveGoal" data-id="${id}">Guardar meta</button>`);
@@ -3535,7 +3575,7 @@ function settingsSheet() {
 }
 function saveSettings() {
   const st = S.settings, n = id => parseN($('#' + id).value), dc0 = dcDay();
-  st.base = n('stBase'); st.extra = n('stExtra'); S.baseCuotas = n('stCuotas'); st.ataqueMensual = n('stAtq');
+  a13Sync(() => { st.base = n('stBase'); st.extra = n('stExtra'); }); S.baseCuotas = n('stCuotas'); st.ataqueMensual = n('stAtq');
   st.lump = n('stLump'); st.lumpMes = $('#stLumpMes').value; st.lumpRecibido = $('#stLumpOk').checked;
   st.lumpTarget = $('#stLumpT').value; st.diaCobro = clamp(n('stDia'), 0, 31);
   st.metaFacturacion = n('stMeta'); st.pctVenta = clamp(n('stPct'), 0, 100); st.ivaAuto = $('#stIva').checked; st.viajesAntes = $('#stViajes').checked;
@@ -3898,7 +3938,15 @@ const ACT = {
   obLegacy: () => { try { const r = fromV1(JSON.parse(lsGet(LEGACY_KEY))); replaceAll(r.state, r.movs); showApp(); toast('Datos de la versión anterior importados'); } catch (e) { toast('No se pudieron leer los datos anteriores'); } }
 };
 const CHG = {
-  ahorro13: el => { S.settings.ahorro13 = el.checked; if (el.checked && !goal('aguinaldo2')) S.goals.push(AGUI2_GOAL()); SIM = null; rePlan(); commit(); render(); yearSheet(); toast(el.checked ? 'Segundo aguinaldo activado' : 'Segundo aguinaldo desactivado'); },
+  ahorro13Desde: el => { S.settings.ahorro13Desde = el.value; const g = goal('aguinaldo2'); if (g) g.target = a13Total(); SIM = null; rePlan(); commit(); render(); yearSheet(); toast('Segundo aguinaldo: ' + a13Rango()); },
+  ahorro13: el => {
+    const st = S.settings, k = curCycle(); st.ahorro13 = el.checked;
+    // A fin de año se arranca en enero; en otro momento, con el ciclo en curso
+    if (el.checked && (!st.ahorro13Desde || st.ahorro13Desde < k)) st.ahorro13Desde = k.slice(5) >= '11' ? (+k.slice(0, 4) + 1) + '-01' : k;
+    if (el.checked && !goal('aguinaldo2')) S.goals.push(AGUI2_GOAL());
+    if (el.checked) goal('aguinaldo2').target = a13Total();
+    SIM = null; rePlan(); commit(); render(); yearSheet(); toast(el.checked ? 'Segundo aguinaldo: ' + a13Rango() : 'Segundo aguinaldo desactivado');
+  },
   cobroLive: () => cobroLive(),
   lockToggle: async el => {
     if (el.checked) { try { await enableLock(); toast('Listo: la app pide Face ID / huella al abrirse'); } catch (e) { el.checked = false; toast('No se pudo activar: ' + (e.name === 'NotAllowedError' ? 'cancelado' : e.message || e.name)); } }
